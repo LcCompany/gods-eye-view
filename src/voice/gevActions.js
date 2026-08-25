@@ -201,6 +201,11 @@ const LAYER_ALIASES = new Map([
   ['shadow finder', 'shadow-finder'],
   ['shadow analysis', 'shadow-finder'],
   ['sun position', 'shadow-finder'],
+  ['air quality', 'air-quality'],
+  ['air', 'air-quality'],
+  ['pollution', 'air-quality'],
+  ['smog', 'air-quality'],
+  ['luchtmeetnet', 'air-quality'],
 ]);
 
 const CITY_ALIASES = new Map([

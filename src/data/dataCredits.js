@@ -67,6 +67,14 @@ export const DATA_CREDITS = [
     html: 'Earthquakes: Data courtesy of the U.S. Geological Survey',
   },
   {
+    key: 'luchtmeetnet',
+    html:
+      'Air quality (Netherlands): ' +
+      '<a href="https://www.luchtmeetnet.nl" target="_blank" rel="noopener">Luchtmeetnet</a> — ' +
+      'RIVM and regional monitoring partners; bands referenced to the ' +
+      '<a href="https://www.who.int/publications/i/item/9789240034228" target="_blank" rel="noopener">WHO 2021 Global Air Quality Guidelines</a>',
+  },
+  {
     key: 'umbra-sar',
     html:
       'SAR collection footprints: ' +

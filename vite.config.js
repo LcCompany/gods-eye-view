@@ -22,6 +22,7 @@
  *      Mapillary) within a trailing time window, plus a same-origin thumbnail relay
  *  17. Umbra SAR — open synthetic-aperture-radar collection footprints, indexed
  *      from a static STAC catalogue on AWS Open Data (CC BY 4.0, keyless)
+ *  18. Luchtmeetnet — live Dutch national air-quality measurements (RIVM, keyless)
  *
  * Also exposes Cesium and Google 3D Tiles API keys to the
  * client via `import.meta.env.*` defines.
@@ -73,6 +74,19 @@ import {
   stacLinks,
   summarizeUmbraIndex,
 } from './src/data/umbraCatalog.js';
+import {
+  AIR_POLLUTANT_IDS,
+  DEFAULT_AIR_POLLUTANT,
+  buildMeasurementsUrl,
+  buildStationDetailUrl,
+  buildStationListUrl,
+  extractStationNumbers,
+  joinAirObservations,
+  normalizeAirReading,
+  normalizeAirStation,
+  normalizeAirPollutant,
+  paginationPages,
+} from './src/data/airQualityCatalog.js';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { defineConfig, loadEnv } from 'vite';
@@ -2601,6 +2615,222 @@ function geoMediaProxy() {
         } catch (err) {
           console.warn('[geo-media-proxy] error:', err?.message || err);
           sendJson(500, { error: 'geo-media proxy error' });
+        }
+      });
+    },
+  };
+}
+
+/**
+ * Luchtmeetnet air-quality proxy: live measurements from the Dutch national
+ * air-quality network (operated by RIVM). Keyless.
+ *
+ * Two caches with very different lifetimes, because the upstream separates
+ * what a station IS from what it MEASURED and the two refresh nothing alike:
+ *
+ *   - The STATION CATALOGUE costs ~130 requests to build (5 list pages, then
+ *     one detail call per station because the list carries no coordinates) and
+ *     changes maybe twice a year. Built once, cached on disk for a week, and
+ *     built in the BACKGROUND so the first browser request is not held for it.
+ *   - MEASUREMENTS cost ONE request for the whole network per pollutant
+ *     (measured: 266 rows covering 87 stations for a 3-hour NO2 window), and
+ *     go stale hourly. Cached for five minutes, single-flighted per pollutant.
+ *
+ * The upstream 302-redirects `/measurements` to a different host, so redirects
+ * are followed here rather than treated as failures.
+ *
+ * @returns {import('vite').Plugin}
+ */
+function luchtmeetnetProxy() {
+  const STATIONS_TTL_MS = 7 * 24 * 3600_000;
+  const MEASUREMENTS_TTL_MS = 5 * 60_000;
+  const FETCH_TIMEOUT_MS = 20_000;
+  const CATALOG_CONCURRENCY = 8;
+  /** Runaway guard: the real network is ~125 stations. */
+  const MAX_STATIONS = 600;
+  const CACHE_DIR = path.join(process.cwd(), '.gev-cache');
+  const CACHE_PATH = path.join(CACHE_DIR, 'luchtmeetnet-stations.json');
+
+  /** @type {?{at: number, stations: object[]}} */
+  let stationsCache = null;
+  let diskChecked = false;
+  /** @type {?Promise<void>} */
+  let buildingStations = null;
+  let lastBuildError = null;
+  /** @type {Map<string, {at: number, readings: object[]}>} */
+  const measurementCache = new Map();
+  /** @type {Map<string, Promise<object[]>>} */
+  const measurementInflight = new Map();
+
+  async function readDiskOnce() {
+    if (diskChecked) return;
+    diskChecked = true;
+    try {
+      const parsed = JSON.parse(await fsp.readFile(CACHE_PATH, 'utf8'));
+      if (Number.isFinite(parsed?.at) && Array.isArray(parsed?.stations)) stationsCache = parsed;
+    } catch { /* no disk cache yet */ }
+  }
+
+  async function writeDisk(entry) {
+    try {
+      await fsp.mkdir(CACHE_DIR, { recursive: true });
+      await fsp.writeFile(CACHE_PATH, JSON.stringify(entry), 'utf8');
+    } catch (err) {
+      console.warn('[luchtmeetnet-proxy] cache write failed:', err?.message || err);
+    }
+  }
+
+  async function fetchJson(url) {
+    const res = await fetch(url, {
+      // The measurements endpoint 302s to another host; following it is the
+      // documented path, not a redirect attack surface (the target is fixed
+      // upstream infrastructure and we only ever read JSON).
+      redirect: 'follow',
+      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+      headers: {
+        Accept: 'application/json',
+        'User-Agent': 'gods-eye-view-air-quality/1.0 (+https://github.com/bilawalsidhu/gods-eye-view)',
+      },
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return res.json();
+  }
+
+  async function mapLimited(inputs, worker) {
+    const results = new Array(inputs.length).fill(null);
+    let cursor = 0;
+    const runners = Array.from({ length: Math.min(CATALOG_CONCURRENCY, inputs.length) }, async () => {
+      for (;;) {
+        const index = cursor++;
+        if (index >= inputs.length) return;
+        try {
+          results[index] = await worker(inputs[index]);
+        } catch {
+          results[index] = null; // one dead station must not fail the catalogue
+        }
+      }
+    });
+    await Promise.all(runners);
+    return results;
+  }
+
+  /** Walk the paginated station list, then resolve each station's coordinates. */
+  async function buildStationCatalog() {
+    const firstPage = await fetchJson(buildStationListUrl(1));
+    const pages = paginationPages(firstPage);
+    const numbers = [...extractStationNumbers(firstPage)];
+    const rest = await mapLimited(
+      Array.from({ length: Math.max(0, pages - 1) }, (_, i) => i + 2),
+      (page) => fetchJson(buildStationListUrl(page)),
+    );
+    for (const payload of rest) {
+      if (payload) numbers.push(...extractStationNumbers(payload));
+    }
+
+    const unique = [...new Set(numbers)].slice(0, MAX_STATIONS);
+    const details = await mapLimited(unique, async (id) => {
+      const url = buildStationDetailUrl(id);
+      if (!url) return null;
+      return normalizeAirStation(id, await fetchJson(url));
+    });
+    const stations = details.filter(Boolean);
+    if (!stations.length) throw new Error('station catalogue resolved no coordinates');
+    console.log(`[luchtmeetnet-proxy] catalogued ${stations.length} stations`);
+    return { at: Date.now(), stations };
+  }
+
+  function ensureStationBuild() {
+    if (buildingStations) return;
+    buildingStations = buildStationCatalog()
+      .then(async (fresh) => {
+        stationsCache = fresh;
+        lastBuildError = null;
+        await writeDisk(fresh);
+      })
+      .catch((err) => {
+        lastBuildError = err?.message || String(err);
+        console.warn(`[luchtmeetnet-proxy] catalogue build failed (${lastBuildError})`);
+      })
+      .finally(() => { buildingStations = null; });
+  }
+
+  /** Cached, single-flighted measurement window for one pollutant. */
+  async function readings(pollutantId) {
+    const hit = measurementCache.get(pollutantId);
+    if (hit && Date.now() - hit.at < MEASUREMENTS_TTL_MS) return hit.readings;
+    if (!measurementInflight.has(pollutantId)) {
+      const task = (async () => {
+        const url = buildMeasurementsUrl(pollutantId, Date.now());
+        if (!url) return [];
+        const payload = await fetchJson(url);
+        const rows = Array.isArray(payload?.data) ? payload.data : [];
+        return rows.map((row) => normalizeAirReading(row)).filter(Boolean);
+      })()
+        .then((fresh) => {
+          measurementCache.set(pollutantId, { at: Date.now(), readings: fresh });
+          return fresh;
+        })
+        .catch((err) => {
+          console.warn(`[luchtmeetnet-proxy] ${pollutantId} measurements failed:`, err?.message || err);
+          // Stale readings beat an empty map; the layer shows their age.
+          return hit ? hit.readings : null;
+        })
+        .finally(() => measurementInflight.delete(pollutantId));
+      measurementInflight.set(pollutantId, task);
+    }
+    return measurementInflight.get(pollutantId);
+  }
+
+  return {
+    name: 'luchtmeetnet-proxy',
+    configureServer(server) {
+      server.middlewares.use('/api/air-quality', async (req, res) => {
+        const sendJson = (status, obj) => {
+          if (res.headersSent) return;
+          res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+          res.end(JSON.stringify(obj));
+        };
+        try {
+          const raw = String(req.url || '');
+          const subPath = raw.split('?')[0] || '/';
+          const params = new URLSearchParams(raw.slice(raw.indexOf('?') + 1));
+          await readDiskOnce();
+
+          const stationsStale = !stationsCache
+            || (Date.now() - stationsCache.at) >= STATIONS_TTL_MS;
+          if (stationsStale) ensureStationBuild();
+
+          if (subPath === '/status') {
+            sendJson(200, {
+              building: Boolean(buildingStations),
+              error: lastBuildError,
+              stations: stationsCache?.stations?.length || 0,
+              catalogedAt: stationsCache ? stationsCache.at : null,
+              pollutants: AIR_POLLUTANT_IDS,
+            });
+            return;
+          }
+          if (subPath !== '/observations' && subPath !== '/') {
+            sendJson(404, { error: 'unknown air-quality endpoint' });
+            return;
+          }
+
+          const pollutant = normalizeAirPollutant(params.get('pollutant')) || DEFAULT_AIR_POLLUTANT;
+          const stations = stationsCache?.stations || [];
+          const measured = stations.length ? await readings(pollutant) : null;
+          const observations = joinAirObservations(stations, measured || [], pollutant);
+
+          sendJson(200, {
+            pollutant,
+            building: Boolean(buildingStations),
+            catalogedAt: stationsCache ? stationsCache.at : null,
+            error: stations.length ? (measured === null ? 'upstream unavailable' : null) : lastBuildError,
+            count: observations.length,
+            observations,
+          });
+        } catch (err) {
+          console.warn('[luchtmeetnet-proxy] error:', err?.message || err);
+          sendJson(500, { error: 'air-quality proxy error' });
         }
       });
     },
@@ -8005,6 +8235,7 @@ export default defineConfig(({ mode }) => {
       firmsProxy(),
       geoMediaProxy(),
       umbraSarProxy(),
+      luchtmeetnetProxy(),
       rocketLaunchesProxy(),
       terrainHeightsProxy(),
       adsbdbProxy(),
