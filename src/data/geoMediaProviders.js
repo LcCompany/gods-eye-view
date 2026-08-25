@@ -310,7 +310,21 @@ export const GEO_MEDIA_MAX_RADIUS_KM = 50;
 export const GEO_MEDIA_MAX_LIMIT = 250;
 export const GEO_MEDIA_DEFAULT_LIMIT = 120;
 
+/**
+ * Coerce to a finite number, or null.
+ *
+ * `null` and `''` are rejected EXPLICITLY: `Number(null)` and `Number('')` are
+ * both `0`, so a bare `Number.isFinite` guard turns "not reported" into a real
+ * value. That matters most for `capturedAtMs` — a bridge that sends an explicit
+ * `null` for an unknown timestamp (as the reference bridge does) would
+ * otherwise have every such item dated to 1970 and sorted as ancient, instead
+ * of being correctly treated as unknown-age and excluded from bounded windows.
+ * @param {*} value Candidate.
+ * @returns {number|null}
+ */
 function finite(value) {
+  if (value === null || value === undefined || value === '') return null;
+  if (typeof value === 'boolean') return null;
   const number = Number(value);
   return Number.isFinite(number) ? number : null;
 }

@@ -437,6 +437,27 @@ test('both bridges share one envelope and one validation path', () => {
   assert.deepEqual(extractGeoMediaRows('instagram', { records: [1, 2] }), [1, 2]);
 });
 
+test('an explicit null timestamp stays unknown instead of becoming 1970', () => {
+  // Number(null) is 0. A bridge that reports an unknown capture time as an
+  // explicit null (the reference bridge does exactly this) must not have every
+  // such item dated to the epoch and sorted as ancient.
+  const record = normalizeInstagramRecord({
+    id: '1', lat: 1, lon: 2, capturedAtMs: null,
+  });
+  assert.equal(record.capturedAtMs, null);
+  assert.equal(normalizeCustomRecord({ id: '1', lat: 1, lon: 2, capturedAtMs: '' }).capturedAtMs, null);
+  // A real zero is still a real value.
+  assert.equal(normalizeCustomRecord({ id: '1', lat: 1, lon: 2, capturedAtMs: 0 }).capturedAtMs, 0);
+
+  // And a null coordinate rejects the row rather than placing it at 0/0.
+  assert.equal(normalizeInstagramRecord({ id: '1', lat: null, lon: 2 }), null);
+  assert.equal(normalizeInstagramRecord({ id: '1', lat: 1, lon: '' }), null);
+
+  // The same guard protects the query codec's coordinates.
+  assert.equal(normalizeGeoMediaQuery({ lat: null, lon: 2 }), null);
+  assert.equal(normalizeGeoMediaQuery({ lat: '', lon: 2 }), null);
+});
+
 test('row extraction understands each provider envelope', () => {
   assert.deepEqual(extractGeoMediaRows('flickr', { photos: { photo: [1, 2] } }), [1, 2]);
   assert.deepEqual(extractGeoMediaRows('wikimedia', { query: { pages: [1] } }), [1]);

@@ -67,6 +67,14 @@ export const DATA_CREDITS = [
     html: 'Earthquakes: Data courtesy of the U.S. Geological Survey',
   },
   {
+    key: 'umbra-sar',
+    html:
+      'SAR collection footprints: ' +
+      '<a href="https://umbra.space/open-data/" target="_blank" rel="noopener">Umbra Lab Inc — Open Data Program</a> ' +
+      '(CC BY 4.0), via the ' +
+      '<a href="https://registry.opendata.aws/umbra-open-data/" target="_blank" rel="noopener">AWS Registry of Open Data</a>',
+  },
+  {
     key: 'geo-media-flickr',
     html:
       'Geotagged photos &amp; video: ' +

@@ -20,6 +20,8 @@
  *  15. Radio Browser — public-domain station directory and click counting
  *  16. Geo media — geotagged public photos/videos (Flickr, Wikimedia Commons,
  *      Mapillary) within a trailing time window, plus a same-origin thumbnail relay
+ *  17. Umbra SAR — open synthetic-aperture-radar collection footprints, indexed
+ *      from a static STAC catalogue on AWS Open Data (CC BY 4.0, keyless)
  *
  * Also exposes Cesium and Google 3D Tiles API keys to the
  * client via `import.meta.env.*` defines.
@@ -61,6 +63,16 @@ import {
   wikimediaContinuation,
   wikimediaPageBudget,
 } from './src/data/geoMediaProviders.js';
+import {
+  UMBRA_MAX_CATALOG_FETCHES,
+  UMBRA_MAX_CRAWL_DEPTH,
+  UMBRA_MAX_ITEMS,
+  UMBRA_STAC_ROOT,
+  normalizeUmbraItem,
+  selectUmbraCollects,
+  stacLinks,
+  summarizeUmbraIndex,
+} from './src/data/umbraCatalog.js';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { defineConfig, loadEnv } from 'vite';
@@ -2589,6 +2601,227 @@ function geoMediaProxy() {
         } catch (err) {
           console.warn('[geo-media-proxy] error:', err?.message || err);
           sendJson(500, { error: 'geo-media proxy error' });
+        }
+      });
+    },
+  };
+}
+
+/**
+ * Umbra SAR coverage proxy: where commercial spy-grade synthetic-aperture
+ * radar has actually been tasked, from Umbra Lab's AWS Open Data catalogue
+ * (CC BY 4.0, keyless).
+ *
+ * WHY THIS CRAWLS INSTEAD OF QUERYING
+ * -----------------------------------
+ * Umbra publishes a STATIC STAC catalogue on S3 — a tree of `catalog.json`
+ * files, not a STAC API. There is no bbox or datetime parameter to send; the
+ * only way to know what exists is to walk the tree. Measured 2026-08-25:
+ * root -> year -> month -> day -> item, 242 catalogue files and 1558 items.
+ * That is small enough to index once and then filter in memory, which is what
+ * this does.
+ *
+ * WHY THE BUILD IS NON-BLOCKING
+ * -----------------------------
+ * A full index costs ~1800 upstream requests. Blocking the first browser
+ * request on that would hang the layer for a minute or more, so the crawl runs
+ * in the background: the endpoint answers immediately with whatever index it
+ * has (possibly empty) plus `building: true`, and the layer's own poll picks up
+ * the finished index. A completed index is written to disk, so a restart is
+ * instant rather than re-crawling.
+ *
+ * The catalogue is an archive of past collections — it grows slowly and never
+ * rewrites history — so the TTL is long and a stale index is always preferred
+ * over an empty one.
+ *
+ * @returns {import('vite').Plugin}
+ */
+function umbraSarProxy() {
+  /** The catalogue is an append-only archive; a day-old index is still true. */
+  const TTL_MS = 12 * 3600_000;
+  /** Concurrent upstream fetches during a crawl. Polite against a public bucket. */
+  const CRAWL_CONCURRENCY = 12;
+  const FETCH_TIMEOUT_MS = 30_000;
+  const CACHE_DIR = path.join(process.cwd(), '.gev-cache');
+  const CACHE_PATH = path.join(CACHE_DIR, 'umbra-sar-index.json');
+
+  /** @type {?{at: number, collects: object[]}} */
+  let mem = null;
+  let diskChecked = false;
+  /** @type {?Promise<void>} In-flight background crawl. */
+  let building = null;
+  let lastBuildError = null;
+
+  async function readDiskOnce() {
+    if (diskChecked) return;
+    diskChecked = true;
+    try {
+      const parsed = JSON.parse(await fsp.readFile(CACHE_PATH, 'utf8'));
+      if (Number.isFinite(parsed?.at) && Array.isArray(parsed?.collects)) mem = parsed;
+    } catch { /* no disk cache yet */ }
+  }
+
+  async function writeDisk(entry) {
+    try {
+      await fsp.mkdir(CACHE_DIR, { recursive: true });
+      await fsp.writeFile(CACHE_PATH, JSON.stringify(entry), 'utf8');
+    } catch (err) {
+      console.warn('[umbra-sar-proxy] cache write failed:', err?.message || err);
+    }
+  }
+
+  async function fetchJson(url) {
+    const res = await fetch(url, {
+      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+      headers: {
+        Accept: 'application/json',
+        'User-Agent': 'gods-eye-view-umbra-sar/1.0 (+https://github.com/bilawalsidhu/gods-eye-view)',
+      },
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return res.json();
+  }
+
+  /** Run a bounded-concurrency map that never rejects; failures become null. */
+  async function mapLimited(inputs, worker) {
+    const results = new Array(inputs.length).fill(null);
+    let cursor = 0;
+    const runners = Array.from({ length: Math.min(CRAWL_CONCURRENCY, inputs.length) }, async () => {
+      for (;;) {
+        const index = cursor++;
+        if (index >= inputs.length) return;
+        try {
+          results[index] = await worker(inputs[index]);
+        } catch {
+          results[index] = null; // one bad node must not abort the crawl
+        }
+      }
+    });
+    await Promise.all(runners);
+    return results;
+  }
+
+  /**
+   * Walk the catalogue breadth-first and normalize every item found.
+   * Bounded at every axis (depth, catalogue fetches, items) so a malformed or
+   * cyclic catalogue terminates instead of running away.
+   */
+  async function crawlCatalog() {
+    let frontier = [UMBRA_STAC_ROOT];
+    const itemUrls = [];
+    let catalogFetches = 0;
+
+    for (let depth = 0; depth < UMBRA_MAX_CRAWL_DEPTH && frontier.length; depth += 1) {
+      if (catalogFetches + frontier.length > UMBRA_MAX_CATALOG_FETCHES) {
+        frontier = frontier.slice(0, Math.max(0, UMBRA_MAX_CATALOG_FETCHES - catalogFetches));
+      }
+      if (!frontier.length) break;
+      const docs = await mapLimited(frontier, async (url) => ({ url, doc: await fetchJson(url) }));
+      catalogFetches += frontier.length;
+      const next = [];
+      for (const entry of docs) {
+        if (!entry) continue;
+        const { children, items } = stacLinks(entry.url, entry.doc);
+        next.push(...children);
+        for (const item of items) {
+          if (itemUrls.length < UMBRA_MAX_ITEMS) itemUrls.push(item);
+        }
+      }
+      frontier = next;
+    }
+
+    const items = await mapLimited(itemUrls, async (url) => {
+      const doc = await fetchJson(url);
+      return normalizeUmbraItem(doc, url);
+    });
+    const collects = items.filter(Boolean);
+    if (!collects.length) throw new Error('catalogue walk produced no usable collects');
+    console.log(`[umbra-sar-proxy] indexed ${collects.length} collects from ${catalogFetches} catalogue files`);
+    return { at: Date.now(), collects };
+  }
+
+  /** Start a background rebuild unless one is already running. */
+  function ensureBuild() {
+    if (building) return;
+    building = crawlCatalog()
+      .then(async (fresh) => {
+        mem = fresh;
+        lastBuildError = null;
+        await writeDisk(fresh);
+      })
+      .catch((err) => {
+        lastBuildError = err?.message || String(err);
+        console.warn(`[umbra-sar-proxy] index build failed (${lastBuildError}) — keeping any existing index`);
+      })
+      .finally(() => { building = null; });
+  }
+
+  return {
+    name: 'umbra-sar-proxy',
+    configureServer(server) {
+      server.middlewares.use('/api/umbra-sar', async (req, res) => {
+        const sendJson = (status, obj) => {
+          if (res.headersSent) return;
+          res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+          res.end(JSON.stringify(obj));
+        };
+        try {
+          const raw = String(req.url || '');
+          const subPath = raw.split('?')[0] || '/';
+          const params = new URLSearchParams(raw.slice(raw.indexOf('?') + 1));
+          await readDiskOnce();
+
+          const stale = !mem || (Date.now() - mem.at) >= TTL_MS;
+          if (stale) ensureBuild();
+
+          if (subPath === '/status') {
+            sendJson(200, {
+              ttlMs: TTL_MS,
+              building: Boolean(building),
+              error: lastBuildError,
+              indexedAt: mem ? mem.at : null,
+              ...summarizeUmbraIndex(mem?.collects || []),
+            });
+            return;
+          }
+
+          if (subPath !== '/collects' && subPath !== '/') {
+            sendJson(404, { error: 'unknown umbra-sar endpoint' });
+            return;
+          }
+
+          // ABSENT must stay absent. `params.get` yields null for a missing
+          // parameter and `Number(null)` is 0, so a bare isFinite check turns
+          // an omitted bbox into the degenerate box at 0/0 and matches nothing.
+          const num = (name) => {
+            const raw = params.get(name);
+            if (raw === null || raw.trim() === '') return undefined;
+            const value = Number(raw);
+            return Number.isFinite(value) ? value : undefined;
+          };
+          const collects = selectUmbraCollects(mem?.collects || [], {
+            west: num('west'),
+            south: num('south'),
+            east: num('east'),
+            north: num('north'),
+            sinceMs: num('sinceMs'),
+            limit: num('limit'),
+          });
+
+          sendJson(200, {
+            // `building` lets the layer say INDEXING instead of reporting an
+            // empty archive as a settled answer.
+            building: Boolean(building),
+            indexedAt: mem ? mem.at : null,
+            stale: Boolean(mem) && stale,
+            error: mem ? null : lastBuildError,
+            total: mem?.collects?.length || 0,
+            count: collects.length,
+            collects,
+          });
+        } catch (err) {
+          console.warn('[umbra-sar-proxy] error:', err?.message || err);
+          sendJson(500, { error: 'umbra-sar proxy error' });
         }
       });
     },
@@ -7771,6 +8004,7 @@ export default defineConfig(({ mode }) => {
       tomtomProxy(),
       firmsProxy(),
       geoMediaProxy(),
+      umbraSarProxy(),
       rocketLaunchesProxy(),
       terrainHeightsProxy(),
       adsbdbProxy(),

@@ -190,6 +190,12 @@ const LAYER_ALIASES = new Map([
   ['instagram', 'geo-media'],
   ['flickr', 'geo-media'],
   ['mapillary', 'geo-media'],
+  ['sar', 'umbra-sar'],
+  ['sar coverage', 'umbra-sar'],
+  ['radar', 'umbra-sar'],
+  ['radar coverage', 'umbra-sar'],
+  ['umbra', 'umbra-sar'],
+  ['satellite imagery', 'umbra-sar'],
 ]);
 
 const CITY_ALIASES = new Map([

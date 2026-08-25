@@ -252,6 +252,11 @@ const OPTION_GROUPS = Object.freeze({
       decode: decodeGeoMediaProviderSelection,
     }),
   ]),
+  'umbra-sar': Object.freeze([
+    // The archive spans 18 months, so "recent" is a real distinction worth
+    // carrying in a shared view rather than resetting on restore.
+    booleanOption('recentOnly', 'r', false),
+  ]),
   radio: Object.freeze([
     Object.freeze({
       key: 'filter',
@@ -321,6 +326,7 @@ export const LAYER_STATE_REGISTRY = Object.freeze([
   Object.freeze({ id: 'satellites', token: 's', disposition: 'enabled+options', optionOwner: 'satellites' }),
   Object.freeze({ id: 'telegeography-submarine-cables', token: 'u', disposition: 'enabled-only' }),
   Object.freeze({ id: 'traffic', token: 't', disposition: 'enabled-only' }),
+  Object.freeze({ id: 'umbra-sar', token: 'k', disposition: 'enabled+options', optionOwner: 'umbra-sar' }),
 ]);
 
 export const REGISTERED_LAYER_IDS = Object.freeze(LAYER_STATE_REGISTRY.map((entry) => entry.id));

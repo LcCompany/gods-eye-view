@@ -168,7 +168,7 @@ Twenty-eight tools, four jobs — the commands below come straight from the prod
 
 ## 🛰️ What's on the Globe
 
-Fourteen live layers. **Ten of them need nothing at all** — no key, no account, no signup. (🟢 nothing · 🟡 free key · 🔴 metered.)
+Fifteen live layers. **Eleven of them need nothing at all** — no key, no account, no signup. (🟢 nothing · 🟡 free key · 🔴 metered.)
 
 | Layer | What you get | Source | Auth |
 |-------|--------------|--------|------|
@@ -184,6 +184,7 @@ Fourteen live layers. **Ten of them need nothing at all** — no key, no account
 | 🚲 **Bikeshare** | Live station availability | GBFS | 🟢 |
 | 🔥 **Active Fires** | Live NASA FIRMS detections, trailing 24h | NASA FIRMS | 🟡 |
 | 🚀 **Space Missions** | Rolling 30-day launches with payload, stage, and recovery detail | Launch Library 2 | 🟢 (🟡 optional token raises the allowance) |
+| 📡 **SAR Coverage** | Where commercial spy-grade radar satellites actually pointed — 1,558 published collections with footprint, timing, look angle and resolution down to **9 cm**, coloured by how fine the capture is. An archive (through Aug 2025), not a live feed | Umbra Open Data (CC BY 4.0) | 🟢 |
 | 📷 **Geo Media** | Geotagged public photos and video shot at the place you're looking at, filtered to the last 24h · 7d · 30d · 1y — thumbnails paint on the globe, click one to open the original | Flickr · Wikimedia Commons · Mapillary | 🟢 Commons (🟡 Flickr + Mapillary keys widen it a lot) |
 | 🎖️ **Mapped Installations** | Viewport-bounded military-site context from community mapping — incomplete by nature, and labeled that way | OpenStreetMap | 🟢 |
 
