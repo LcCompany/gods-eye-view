@@ -67,6 +67,28 @@ export const DATA_CREDITS = [
     html: 'Earthquakes: Data courtesy of the U.S. Geological Survey',
   },
   {
+    key: 'geo-media-flickr',
+    html:
+      'Geotagged photos &amp; video: ' +
+      '<a href="https://www.flickr.com/services/api/" target="_blank" rel="noopener">Flickr API</a> — ' +
+      'each item remains under its own uploader-selected license',
+  },
+  {
+    key: 'geo-media-wikimedia',
+    html:
+      'Geotagged media: ' +
+      '<a href="https://commons.wikimedia.org" target="_blank" rel="noopener">Wikimedia Commons</a> — ' +
+      'per-file licenses (CC BY-SA, CC0, public domain); the license shown on a ' +
+      'selected item is the one that governs it',
+  },
+  {
+    key: 'geo-media-mapillary',
+    html:
+      'Street-level imagery: ' +
+      '<a href="https://www.mapillary.com" target="_blank" rel="noopener">Mapillary</a> ' +
+      '(CC BY-SA 4.0)',
+  },
+  {
     key: 'overpass',
     html:
       'Road geometry (traffic): ' +

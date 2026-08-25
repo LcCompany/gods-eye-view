@@ -18,6 +18,8 @@
  *  13. Weather effects — camera-local Open-Meteo observations without news/geocoding overhead
  *  14. Rocket launches — recent Launch Library 2 mission metadata
  *  15. Radio Browser — public-domain station directory and click counting
+ *  16. Geo media — geotagged public photos/videos (Flickr, Wikimedia Commons,
+ *      Mapillary) within a trailing time window, plus a same-origin thumbnail relay
  *
  * Also exposes Cesium and Google 3D Tiles API keys to the
  * client via `import.meta.env.*` defines.
@@ -40,6 +42,25 @@ import {
   isOverBudget as isTomTomOverBudget,
 } from './src/data/tomtomTiles.js';
 import { filterTrailing24h, parseFirmsCsv } from './src/data/firmsCsv.js';
+import {
+  GEO_MEDIA_NORMALIZERS,
+  GEO_MEDIA_PROVIDERS,
+  buildFlickrRequestUrl,
+  buildMapillaryRequestUrl,
+  buildWikimediaRequestUrl,
+  dedupeGeoMediaRecords,
+  extractGeoMediaRows,
+  filterGeoMediaByRadius,
+  filterGeoMediaByWindow,
+  geoMediaCacheKey,
+  geoMediaProvider,
+  mergeWikimediaPages,
+  normalizeGeoMediaQuery,
+  normalizeWikimediaRecord,
+  sortGeoMediaRecords,
+  wikimediaContinuation,
+  wikimediaPageBudget,
+} from './src/data/geoMediaProviders.js';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { defineConfig, loadEnv } from 'vite';
@@ -2164,6 +2185,403 @@ function firmsProxy() {
         } catch (err) {
           console.warn('[firms-proxy] error:', err?.message || err);
           sendJson(500, { error: 'firms proxy error' });
+        }
+      });
+    },
+  };
+}
+
+/**
+ * Geo-media proxy: geotagged public photos and videos near a point, within a
+ * trailing time window. Fans out to Flickr, Wikimedia Commons, and Mapillary,
+ * normalizes every row through the SHARED pure module the browser layer also
+ * imports (src/data/geoMediaProviders.js), and returns one merged record set.
+ *
+ * Three jobs the browser cannot do for itself:
+ *
+ *  1. KEYS. Flickr and Mapillary credentials stay in this process. Nothing
+ *     key-bearing is ever handed to the client, and no upstream URL is logged
+ *     (they embed the key in a query parameter).
+ *  2. CORS. Neither Flickr's REST endpoint nor Mapillary's Graph API sends
+ *     usable CORS headers for a browser fetch.
+ *  3. CANVAS SAFETY. Thumbnails are re-served same-origin through
+ *     `/api/geo-media/thumb`, because the world-overlay compositor draws them
+ *     into a shared 2D canvas and a cross-origin image would taint it.
+ *
+ * The thumbnail relay is capability-scoped, NOT host-allowlisted: it will only
+ * fetch a URL this proxy itself minted into a search response (bounded LRU).
+ * A host allowlist would either be too tight (Mapillary hands back rotating,
+ * signed CDN hosts) or too loose (an open relay is an SSRF hole). Exact-match
+ * against what we already published is both.
+ *
+ * Endpoints:
+ *   GET /api/geo-media/status  → per-provider availability and key presence
+ *   GET /api/geo-media/search  → merged, deduped, window-filtered records
+ *   GET /api/geo-media/thumb   → same-origin relay for one published thumbnail
+ *
+ * @returns {import('vite').Plugin}
+ */
+/**
+ * Bounded capability list of thumbnail URLs the geo-media proxy has published.
+ *
+ * This is the SSRF boundary for `/api/geo-media/thumb`: the relay fetches a URL
+ * only if this proxy itself minted it into a search response. A host allowlist
+ * was rejected — Mapillary hands back rotating, signed CDN hosts, so any list
+ * loose enough to serve it is loose enough to serve an attacker's host too.
+ *
+ * Bounded because it grows with every query. Eviction is oldest-first, and a
+ * re-published URL is re-inserted so a thumbnail still on screen keeps its
+ * place rather than aging out under a burst of new queries.
+ *
+ * @param {number} max Maximum retained URLs.
+ * @returns {{allow: (url: string) => void, has: (url: string) => boolean,
+ *   size: () => number}}
+ */
+export function createGeoMediaThumbnailAllowlist(max) {
+  const limit = Math.max(1, Math.floor(Number(max) || 1));
+  const urls = new Set();
+  return {
+    allow(url) {
+      if (typeof url !== 'string' || !url) return;
+      urls.delete(url);
+      urls.add(url);
+      while (urls.size > limit) urls.delete(urls.values().next().value);
+    },
+    has(url) {
+      return typeof url === 'string' && url !== '' && urls.has(url);
+    },
+    size() {
+      return urls.size;
+    },
+  };
+}
+
+function geoMediaProxy() {
+  /** Search results are cheap to re-fetch but rate-limited upstream. */
+  const TTL_MS = 5 * 60_000;
+  /** Bounded result cache — one entry per quantized query. */
+  const CACHE_MAX = 120;
+  /** How many minted thumbnail URLs stay relayable. ~30 queries' worth. */
+  const THUMB_ALLOW_MAX = 4000;
+  const UPSTREAM_TIMEOUT_MS = 15_000;
+  const THUMB_TIMEOUT_MS = 12_000;
+  /** Hard ceiling on a relayed thumbnail. Real ones are 10–120 KB. */
+  const THUMB_MAX_BYTES = 4 * 1024 * 1024;
+
+  /** @type {Map<string, {at: number, payload: object}>} LRU by insertion order. */
+  const cache = new Map();
+  /** @type {Map<string, Promise<object>>} Single-flight per cache key. */
+  const inflight = new Map();
+  /** Thumbnail URLs this proxy has published — the relay's capability list. */
+  const thumbAllow = createGeoMediaThumbnailAllowlist(THUMB_ALLOW_MAX);
+
+  const flickrKey = () => String(process.env.FLICKR_API_KEY || '').trim();
+  const mapillaryToken = () => String(process.env.MAPILLARY_ACCESS_TOKEN || '').trim();
+  const customUrl = () => String(process.env.GEV_GEO_MEDIA_CUSTOM_URL || '').trim();
+
+  /**
+   * Whether a provider can be queried right now, and why not when it cannot.
+   * @param {string} id Provider id.
+   * @returns {{available: boolean, state: string}}
+   */
+  function providerAvailability(id) {
+    const provider = geoMediaProvider(id);
+    if (!provider) return { available: false, state: 'unknown' };
+    if (id === 'custom') {
+      return customUrl()
+        ? { available: true, state: 'idle' }
+        : { available: false, state: 'unavailable' };
+    }
+    if (provider.state !== 'live') return { available: false, state: 'unavailable' };
+    if (!provider.keyRequired) return { available: true, state: 'idle' };
+    const key = id === 'flickr' ? flickrKey() : id === 'mapillary' ? mapillaryToken() : '';
+    return key
+      ? { available: true, state: 'idle' }
+      : { available: false, state: 'key-missing' };
+  }
+
+  /**
+   * Build the upstream URL for one provider, or null when it cannot be queried.
+   * @param {string} id Provider id.
+   * @param {object} query Normalized query.
+   * @param {number} nowMs Reference time.
+   * @returns {string|null}
+   */
+  function upstreamUrlFor(id, query, nowMs) {
+    switch (id) {
+      case 'flickr':
+        return buildFlickrRequestUrl(query, flickrKey(), nowMs);
+      case 'wikimedia':
+        return buildWikimediaRequestUrl(query);
+      case 'mapillary':
+        return buildMapillaryRequestUrl(query, mapillaryToken(), nowMs);
+      case 'custom': {
+        const base = customUrl();
+        if (!base) return null;
+        const url = new URL(base);
+        url.searchParams.set('lat', String(query.lat));
+        url.searchParams.set('lon', String(query.lon));
+        url.searchParams.set('radiusKm', String(query.radiusKm));
+        url.searchParams.set('window', query.windowId);
+        url.searchParams.set('limit', String(query.limit));
+        return url.toString();
+      }
+      default:
+        return null;
+    }
+  }
+
+  /** One JSON GET against a provider. Throws on transport or HTTP failure. */
+  async function fetchUpstreamJson(url) {
+    const res = await fetch(url, {
+      signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
+      headers: {
+        Accept: 'application/json',
+        // Commons asks API clients to identify themselves with a contact point.
+        'User-Agent': 'gods-eye-view-geo-media/1.0 (+https://github.com/bilawalsidhu/gods-eye-view)',
+      },
+    });
+    // Never surface the upstream status text or URL — both can echo the key.
+    if (!res.ok) throw Object.assign(new Error(`HTTP ${res.status}`), { httpStatus: res.status });
+    return res.json();
+  }
+
+  /**
+   * Walk Commons `continue` pages, because `geosearch` cannot filter by date.
+   *
+   * The generator is pinned to the imageinfo batch limit — asking it for more
+   * returns pages WITHOUT imageinfo, which are unusable — so extra candidates
+   * for a bounded window come from following the continuation instead. The walk
+   * stops early once enough in-window records exist to satisfy the query, so
+   * the common case still costs one request.
+   *
+   * @param {object} query Normalized query.
+   * @param {number} nowMs Reference time.
+   * @returns {Promise<object[]>} Normalized records across every page walked.
+   */
+  async function queryWikimediaPages(query, nowMs) {
+    const budget = wikimediaPageBudget(query);
+    const batches = [];
+    const normalizeAll = () => mergeWikimediaPages(batches)
+      .map((row) => normalizeWikimediaRecord(row))
+      .filter(Boolean);
+    let continuation = null;
+    for (let page = 0; page < budget; page += 1) {
+      const json = await fetchUpstreamJson(buildWikimediaRequestUrl(query, continuation));
+      batches.push(extractGeoMediaRows('wikimedia', json));
+      continuation = wikimediaContinuation(json);
+      if (!continuation) break;
+      // Count only what would actually survive the window, or a landmark with
+      // hundreds of old uploads would stop the walk on its first page. Rows are
+      // merged across pages first — see mergeWikimediaPages.
+      if (filterGeoMediaByWindow(normalizeAll(), query.windowId, nowMs).length >= query.limit) {
+        break;
+      }
+    }
+    return normalizeAll();
+  }
+
+  /**
+   * Query one provider and normalize its rows. Never throws: a provider that
+   * fails reports its own outcome so one dead upstream cannot empty the layer.
+   * @param {string} id Provider id.
+   * @param {object} query Normalized query.
+   * @param {number} nowMs Reference time.
+   * @returns {Promise<{outcome: object, records: object[]}>}
+   */
+  async function queryProvider(id, query, nowMs) {
+    const availability = providerAvailability(id);
+    if (!availability.available) {
+      return { outcome: { id, state: availability.state, error: null }, records: [] };
+    }
+    try {
+      if (id === 'wikimedia') {
+        return {
+          outcome: { id, state: 'ok', error: null },
+          records: await queryWikimediaPages(query, nowMs),
+        };
+      }
+      const url = upstreamUrlFor(id, query, nowMs);
+      if (!url) return { outcome: { id, state: 'unavailable', error: null }, records: [] };
+      const json = await fetchUpstreamJson(url);
+      // Flickr reports application errors inside a 200 body.
+      if (id === 'flickr' && json?.stat === 'fail') {
+        return { outcome: { id, state: 'error', error: 'upstream rejected the query' }, records: [] };
+      }
+      const normalize = GEO_MEDIA_NORMALIZERS[id];
+      const records = extractGeoMediaRows(id, json)
+        .map((row) => normalize(row))
+        .filter(Boolean);
+      return { outcome: { id, state: 'ok', error: null }, records };
+    } catch (err) {
+      const reason = Number.isFinite(err?.httpStatus)
+        ? `HTTP ${err.httpStatus}`
+        : (err?.name === 'TimeoutError' ? 'upstream timeout' : 'upstream unreachable');
+      console.warn(`[geo-media-proxy] ${id} query failed: ${err?.message || err}`);
+      return { outcome: { id, state: 'error', error: reason }, records: [] };
+    }
+  }
+
+  /**
+   * Run one full fan-out and shape the response payload.
+   * Providers are queried in PARALLEL — unlike FIRMS, these are distinct
+   * services with independent quotas, so serializing them would only add
+   * latency without protecting anyone's rate limit.
+   * @param {object} query Normalized query.
+   * @returns {Promise<object>} Response payload.
+   */
+  async function runSearch(query) {
+    const nowMs = Date.now();
+    const results = await Promise.all(
+      query.providers.map((id) => queryProvider(id, query, nowMs)),
+    );
+
+    const merged = results.flatMap((result) => result.records);
+    // Radius first (it is the cheap geometric cut), then the window, then
+    // identity. Ordering matters only for cost, not for the result set.
+    const records = sortGeoMediaRecords(dedupeGeoMediaRecords(
+      filterGeoMediaByWindow(filterGeoMediaByRadius(merged, query), query.windowId, nowMs),
+    )).slice(0, query.limit);
+
+    // Publish thumbnails as relayable and rewrite them to the same-origin
+    // relay path, so the client never learns (or hotlinks) the CDN URL.
+    for (const item of records) {
+      if (!item.thumbnailUrl) continue;
+      thumbAllow.allow(item.thumbnailUrl);
+      item.thumbnailUrl = `/api/geo-media/thumb?u=${encodeURIComponent(item.thumbnailUrl)}`;
+    }
+
+    return {
+      fetchedAt: nowMs,
+      query: {
+        lat: query.lat,
+        lon: query.lon,
+        radiusKm: query.radiusKm,
+        window: query.windowId,
+      },
+      providers: results.map((result) => result.outcome),
+      count: records.length,
+      records,
+    };
+  }
+
+  /** Cached, single-flighted search. */
+  async function search(query) {
+    const key = geoMediaCacheKey(query);
+    const hit = cache.get(key);
+    if (hit && Date.now() - hit.at < TTL_MS) return { ...hit.payload, cached: true };
+    if (!inflight.has(key)) {
+      inflight.set(key, runSearch(query)
+        .then((payload) => {
+          cache.set(key, { at: Date.now(), payload });
+          while (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value);
+          return payload;
+        })
+        .finally(() => inflight.delete(key)));
+    }
+    const payload = await inflight.get(key);
+    return { ...payload, cached: false };
+  }
+
+  return {
+    name: 'geo-media-proxy',
+    configureServer(server) {
+      server.middlewares.use('/api/geo-media', async (req, res) => {
+        const sendJson = (status, obj) => {
+          if (res.headersSent) return;
+          res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+          res.end(JSON.stringify(obj));
+        };
+        try {
+          const raw = String(req.url || '');
+          const subPath = raw.split('?')[0] || '/';
+          const params = new URLSearchParams(raw.slice(raw.indexOf('?') + 1));
+
+          if (subPath === '/status' || subPath === '/') {
+            sendJson(200, {
+              ttlMs: TTL_MS,
+              providers: GEO_MEDIA_PROVIDERS.map((provider) => {
+                const availability = providerAvailability(provider.id);
+                return {
+                  id: provider.id,
+                  label: provider.label,
+                  short: provider.short,
+                  accent: provider.accent,
+                  state: availability.available ? 'idle' : availability.state,
+                  keyRequired: provider.keyRequired,
+                  keyEnvVar: provider.keyEnvVar,
+                  reason: provider.reason ?? null,
+                  blurb: provider.blurb ?? null,
+                };
+              }),
+            });
+            return;
+          }
+
+          if (subPath === '/thumb') {
+            const target = params.get('u') || '';
+            // Capability check: only a URL this proxy published is fetchable.
+            if (!thumbAllow.has(target)) {
+              sendJson(403, { error: 'thumbnail not published by this proxy' });
+              return;
+            }
+            const upstream = await fetch(target, {
+              signal: AbortSignal.timeout(THUMB_TIMEOUT_MS),
+              headers: { 'User-Agent': 'gods-eye-view-geo-media/1.0' },
+            });
+            if (!upstream.ok || !upstream.body) {
+              sendJson(502, { error: 'thumbnail fetch failed' });
+              return;
+            }
+            const type = String(upstream.headers.get('content-type') || '');
+            // Relay images only. An upstream that answers with HTML is an
+            // error page, not a thumbnail.
+            if (!/^image\//i.test(type)) {
+              sendJson(502, { error: 'thumbnail is not an image' });
+              return;
+            }
+            const declared = Number(upstream.headers.get('content-length'));
+            if (Number.isFinite(declared) && declared > THUMB_MAX_BYTES) {
+              sendJson(502, { error: 'thumbnail too large' });
+              return;
+            }
+            const buffer = Buffer.from(await upstream.arrayBuffer());
+            if (buffer.byteLength > THUMB_MAX_BYTES) {
+              sendJson(502, { error: 'thumbnail too large' });
+              return;
+            }
+            res.writeHead(200, {
+              'Content-Type': type,
+              'Content-Length': String(buffer.byteLength),
+              // Thumbnails are immutable content at a stable URL; let the
+              // browser keep them across camera moves.
+              'Cache-Control': 'public, max-age=3600',
+            });
+            res.end(buffer);
+            return;
+          }
+
+          if (subPath !== '/search') {
+            sendJson(404, { error: 'unknown geo-media endpoint' });
+            return;
+          }
+
+          const query = normalizeGeoMediaQuery({
+            lat: params.get('lat'),
+            lon: params.get('lon'),
+            radiusKm: params.get('radiusKm'),
+            windowId: params.get('window'),
+            providers: params.get('providers'),
+            limit: params.get('limit'),
+          });
+          if (!query) {
+            sendJson(400, { error: 'invalid lat/lon' });
+            return;
+          }
+          sendJson(200, await search(query));
+        } catch (err) {
+          console.warn('[geo-media-proxy] error:', err?.message || err);
+          sendJson(500, { error: 'geo-media proxy error' });
         }
       });
     },
@@ -7345,6 +7763,7 @@ export default defineConfig(({ mode }) => {
       celestrakProxy(),
       tomtomProxy(),
       firmsProxy(),
+      geoMediaProxy(),
       rocketLaunchesProxy(),
       terrainHeightsProxy(),
       adsbdbProxy(),

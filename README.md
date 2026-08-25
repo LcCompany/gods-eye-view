@@ -168,7 +168,7 @@ Twenty-eight tools, four jobs — the commands below come straight from the prod
 
 ## 🛰️ What's on the Globe
 
-Thirteen live layers. **Ten of them need nothing at all** — no key, no account, no signup. (🟢 nothing · 🟡 free key · 🔴 metered.)
+Fourteen live layers. **Ten of them need nothing at all** — no key, no account, no signup. (🟢 nothing · 🟡 free key · 🔴 metered.)
 
 | Layer | What you get | Source | Auth |
 |-------|--------------|--------|------|
@@ -184,6 +184,7 @@ Thirteen live layers. **Ten of them need nothing at all** — no key, no account
 | 🚲 **Bikeshare** | Live station availability | GBFS | 🟢 |
 | 🔥 **Active Fires** | Live NASA FIRMS detections, trailing 24h | NASA FIRMS | 🟡 |
 | 🚀 **Space Missions** | Rolling 30-day launches with payload, stage, and recovery detail | Launch Library 2 | 🟢 (🟡 optional token raises the allowance) |
+| 📷 **Geo Media** | Geotagged public photos and video shot at the place you're looking at, filtered to the last 24h · 7d · 30d · 1y — thumbnails paint on the globe, click one to open the original | Flickr · Wikimedia Commons · Mapillary | 🟢 Commons (🟡 Flickr + Mapillary keys widen it a lot) |
 | 🎖️ **Mapped Installations** | Viewport-bounded military-site context from community mapping — incomplete by nature, and labeled that way | OpenStreetMap | 🟢 |
 
 ![A reconstructed Falcon 9 ascent climbing and curving into its projected orbit](docs/media/08-falcon9-replay.gif)
@@ -193,6 +194,8 @@ Thirteen live layers. **Ten of them need nothing at all** — no key, no account
 **Also on the globe:** neighborhood overlays · an optional cockpit WX cloud effect. **Bundled static infrastructure:** Datacenters (4,351), Dams (704), and Submarine Cables (712).
 
 ![Diving into the Bahamas and revealing labeled submarine cable routes beneath the globe](docs/media/09-undersea-cables.gif)
+
+**Why isn't Instagram in Geo Media?** Because no terms-compliant way to ask it exists. Instagram's location endpoint was withdrawn in 2018 and nothing replaced it — today's Graph API only returns media for accounts you own. TikTok's research API is academic-only with no geo query, X removed geo search, and Snap Map is partner-only. Rather than hide that, the layer lists those platforms as `UNAVAILABLE` with the reason, and ships **no scraper**. The three sources that *do* answer "what was shot here recently" are the ones wired up. If you hold authorized access to a walled feed, point `GEV_GEO_MEDIA_CUSTOM_URL` at it — see [DATA_SOURCES.md](DATA_SOURCES.md).
 
 **Missing a layer you want?** Open an issue — or add it and send the PR.
 
@@ -289,6 +292,8 @@ Five keys cover the fully keyed experience. Three currently offer no-cost develo
 |---|-----|-----|--------|
 | 🟡 | **Cesium ion** | 🗺️ Bing imagery map stacks (public `assets:read` token) | [cesium.com/ion](https://cesium.com/ion) — [check the plan that fits your use](https://cesium.com/platform/cesium-ion/pricing/) |
 | 🟡 | **OpenSky** | ✈️ More flight-polling credits (🟢 anonymous works without) | [opensky-network.org](https://opensky-network.org) |
+| 🟡 | **Flickr** | 📷 Geotagged photos + video in Geo Media (🟢 Commons works without) | [flickr.com/services/apps/create](https://www.flickr.com/services/apps/create/apply/) |
+| 🟡 | **Mapillary** | 📷 Street-level imagery in Geo Media (🟢 Commons works without) | [mapillary.com/dashboard/developers](https://www.mapillary.com/dashboard/developers) |
 | 🟡 | **Launch Library 2** | 🚀 Higher space-missions request allowance (🟢 works without) | [thespacedevs.com](https://thespacedevs.com) |
 
 All of them are worth getting. None of them are required to start.

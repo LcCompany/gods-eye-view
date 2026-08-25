@@ -1,3 +1,12 @@
+import {
+  DEFAULT_GEO_MEDIA_PROVIDER_SELECTION,
+  DEFAULT_GEO_MEDIA_WINDOW,
+  GEO_MEDIA_WINDOW_IDS,
+  decodeGeoMediaProviderSelection,
+  encodeGeoMediaProviderSelection,
+  normalizeGeoMediaProviderSelection,
+} from './geoMediaProviders.js';
+
 const VALID_DISPOSITIONS = new Set([
   'enabled-only',
   'enabled+options',
@@ -223,6 +232,26 @@ const OPTION_GROUPS = Object.freeze({
     booleanOption('showProjection', 'p', true),
     booleanOption('autoHop', 'a', false),
   ]),
+  'geo-media': Object.freeze([
+    // The window is half of what a shared Geo Media view MEANS — the same
+    // place over 24 h and over a year are different pictures — so it travels
+    // in the link rather than resetting to the default on restore.
+    enumOption('window', 'w', DEFAULT_GEO_MEDIA_WINDOW, [...GEO_MEDIA_WINDOW_IDS], {
+      '24h': 'h',
+      '7d': 'w',
+      '30d': 'm',
+      '1y': 'y',
+      all: 'a',
+    }),
+    Object.freeze({
+      key: 'providers',
+      token: 'p',
+      defaultValue: DEFAULT_GEO_MEDIA_PROVIDER_SELECTION,
+      normalize: normalizeGeoMediaProviderSelection,
+      encode: encodeGeoMediaProviderSelection,
+      decode: decodeGeoMediaProviderSelection,
+    }),
+  ]),
   radio: Object.freeze([
     Object.freeze({
       key: 'filter',
@@ -280,6 +309,7 @@ export const LAYER_STATE_REGISTRY = Object.freeze([
   Object.freeze({ id: 'cctv', token: 'c', disposition: 'enabled+options', optionOwner: 'cctv' }),
   Object.freeze({ id: 'earthquakes', token: 'e', disposition: 'enabled-only' }),
   Object.freeze({ id: 'flights', token: 'f', disposition: 'enabled+options', optionOwner: 'flights' }),
+  Object.freeze({ id: 'geo-media', token: 'p', disposition: 'enabled+options', optionOwner: 'geo-media' }),
   Object.freeze({ id: 'local-dams', token: 'q', disposition: 'enabled-only' }),
   Object.freeze({ id: 'local-datacenters', token: 'd', disposition: 'enabled-only' }),
   Object.freeze({ id: 'local-firms', token: 'w', disposition: 'enabled-only' }),

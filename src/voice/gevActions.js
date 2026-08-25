@@ -176,6 +176,20 @@ const LAYER_ALIASES = new Map([
   ['firms', 'local-firms'],
   ['fires', 'local-firms'],
   ['active fires', 'local-firms'],
+  // Geo Media answers "what was shot here recently". Operators reach for it by
+  // the platform word ("social media", "instagram") even though the feeds are
+  // Flickr/Commons/Mapillary, so those phrasings resolve here rather than
+  // failing as unknown — the layer's own panel explains which sources ran.
+  ['geo media', 'geo-media'],
+  ['media', 'geo-media'],
+  ['photos', 'geo-media'],
+  ['pictures', 'geo-media'],
+  ['social media', 'geo-media'],
+  ['social posts', 'geo-media'],
+  ['posts', 'geo-media'],
+  ['instagram', 'geo-media'],
+  ['flickr', 'geo-media'],
+  ['mapillary', 'geo-media'],
 ]);
 
 const CITY_ALIASES = new Map([
