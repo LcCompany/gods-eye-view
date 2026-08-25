@@ -168,7 +168,7 @@ Twenty-eight tools, four jobs — the commands below come straight from the prod
 
 ## 🛰️ What's on the Globe
 
-Fifteen live layers. **Eleven of them need nothing at all** — no key, no account, no signup. (🟢 nothing · 🟡 free key · 🔴 metered.)
+Sixteen live layers. **Twelve of them need nothing at all** — no key, no account, no signup. (🟢 nothing · 🟡 free key · 🔴 metered.)
 
 | Layer | What you get | Source | Auth |
 |-------|--------------|--------|------|
@@ -186,6 +186,7 @@ Fifteen live layers. **Eleven of them need nothing at all** — no key, no accou
 | 🚀 **Space Missions** | Rolling 30-day launches with payload, stage, and recovery detail | Launch Library 2 | 🟢 (🟡 optional token raises the allowance) |
 | 📡 **SAR Coverage** | Where commercial spy-grade radar satellites actually pointed — 1,558 published collections with footprint, timing, look angle and resolution down to **9 cm**, coloured by how fine the capture is. An archive (through Aug 2025), not a live feed | Umbra Open Data (CC BY 4.0) | 🟢 |
 | 📷 **Geo Media** | Geotagged public photos and video shot at the place you're looking at, filtered to the last 24h · 7d · 30d · 1y — thumbnails paint on the globe, click one to open the original | Flickr · Wikimedia Commons · Mapillary | 🟢 Commons (🟡 Flickr + Mapillary keys widen it a lot) |
+| 🌒 **Shadow Finder** | Reverse geolocation: measure a shadow in a photo, give the UTC time, and the globe draws every place on Earth it could have been shot. Pure solar geometry — the one layer that needs no key, no network, and no configuration | Computed | 🟢 |
 | 🎖️ **Mapped Installations** | Viewport-bounded military-site context from community mapping — incomplete by nature, and labeled that way | OpenStreetMap | 🟢 |
 
 ![A reconstructed Falcon 9 ascent climbing and curving into its projected orbit](docs/media/08-falcon9-replay.gif)

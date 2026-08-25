@@ -13,6 +13,7 @@ import radioLayer from './data/radio.js';
 import bikeshareLayer from './data/bikeshare.js';
 import geoMediaLayer from './data/geoMedia.js';
 import umbraSarLayer from './data/umbraSar.js';
+import shadowFinderLayer from './data/shadowFinder.js';
 import aisLiveVesselsLayer from './data/aisLiveVessels.js';
 import militaryInstallationsLayer from './data/militaryInstallations.js';
 import militaryAwarenessLayer from './data/militaryAwareness.js';
@@ -224,6 +225,7 @@ async function init() {
     dataManager.register(bikeshareLayer);
     dataManager.register(geoMediaLayer);
     dataManager.register(umbraSarLayer);
+    dataManager.register(shadowFinderLayer);
     dataManager.register(aisLiveVesselsLayer);
     dataManager.register(militaryInstallationsLayer);
     dataManager.register(militaryAwarenessLayer);

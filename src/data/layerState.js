@@ -252,6 +252,14 @@ const OPTION_GROUPS = Object.freeze({
       decode: decodeGeoMediaProviderSelection,
     }),
   ]),
+  'shadow-finder': Object.freeze([
+    // The whole point of the layer is the measurement, so a shared view has to
+    // carry it. Ratio travels as an INTEGER hundredth: a float would round-trip
+    // through decimal text and drift away from what the analyst measured.
+    integerOption('ratioX100', 'x', 100),
+    booleanOption('followNow', 'n', true),
+    integerOption('atSeconds', 't', null),
+  ]),
   'umbra-sar': Object.freeze([
     // The archive spans 18 months, so "recent" is a real distinction worth
     // carrying in a shared view rather than resetting on restore.
@@ -324,6 +332,7 @@ export const LAYER_STATE_REGISTRY = Object.freeze([
   Object.freeze({ id: 'radio', token: 'r', disposition: 'enabled+options', optionOwner: 'radio' }),
   Object.freeze({ id: 'rocket-launches', token: 'x', disposition: 'enabled-only' }),
   Object.freeze({ id: 'satellites', token: 's', disposition: 'enabled+options', optionOwner: 'satellites' }),
+  Object.freeze({ id: 'shadow-finder', token: 'h', disposition: 'enabled+options', optionOwner: 'shadow-finder' }),
   Object.freeze({ id: 'telegeography-submarine-cables', token: 'u', disposition: 'enabled-only' }),
   Object.freeze({ id: 'traffic', token: 't', disposition: 'enabled-only' }),
   Object.freeze({ id: 'umbra-sar', token: 'k', disposition: 'enabled+options', optionOwner: 'umbra-sar' }),

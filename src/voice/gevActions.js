@@ -196,6 +196,11 @@ const LAYER_ALIASES = new Map([
   ['radar coverage', 'umbra-sar'],
   ['umbra', 'umbra-sar'],
   ['satellite imagery', 'umbra-sar'],
+  ['shadow', 'shadow-finder'],
+  ['shadows', 'shadow-finder'],
+  ['shadow finder', 'shadow-finder'],
+  ['shadow analysis', 'shadow-finder'],
+  ['sun position', 'shadow-finder'],
 ]);
 
 const CITY_ALIASES = new Map([
