@@ -34,6 +34,7 @@ import {
   normalizeCustomRecord,
   normalizeFlickrRecord,
   normalizeGeoMediaProviderSelection,
+  normalizeInstagramRecord,
   normalizeGeoMediaQuery,
   normalizeMapillaryRecord,
   normalizeWikimediaRecord,
@@ -390,6 +391,52 @@ test('custom feed records are re-validated as untrusted input', () => {
   assert.equal(normalizeCustomRecord({ lat: 0, lon: 0 }), null);
 });
 
+test('bridge records are re-validated because a bridge is untrusted input', () => {
+  // Instagram records arrive from a process this repo does not control, over
+  // an unofficial API. `pageUrl` is handed to window.open on the second click,
+  // so a non-https scheme must never survive normalization.
+  const hostile = normalizeInstagramRecord({
+    id: '123',
+    lat: 48.8584,
+    lon: 2.2945,
+    pageUrl: 'javascript:alert(document.cookie)',
+    thumbnailUrl: 'data:text/html,<script>alert(1)</script>',
+  });
+  assert.equal(hostile.pageUrl, null);
+  assert.equal(hostile.thumbnailUrl, null);
+  assert.equal(hostile.id, 'instagram:123');
+
+  const good = normalizeInstagramRecord({
+    id: '456',
+    lat: 48.8584,
+    lon: 2.2945,
+    kind: 'video',
+    title: 'Sunset',
+    author: 'someone',
+    capturedAtMs: 1_700_000_000_000,
+    thumbnailUrl: 'https://scontent.test/t.jpg',
+    pageUrl: 'https://www.instagram.com/p/ABC/',
+  });
+  assert.equal(good.provider, 'instagram');
+  assert.equal(good.kind, 'video');
+  assert.equal(good.pageUrl, 'https://www.instagram.com/p/ABC/');
+
+  // Structurally unusable rows are dropped, not rendered at 0/0.
+  assert.equal(normalizeInstagramRecord({ id: 'x', lat: 91, lon: 0 }), null);
+  assert.equal(normalizeInstagramRecord({ lat: 1, lon: 1 }), null);
+  assert.equal(normalizeInstagramRecord(null), null);
+});
+
+test('both bridges share one envelope and one validation path', () => {
+  const row = { id: 'z', lat: 1, lon: 2, pageUrl: 'http://insecure.test/p' };
+  // Same rules, different identity namespace.
+  assert.equal(normalizeInstagramRecord(row).id, 'instagram:z');
+  assert.equal(normalizeCustomRecord(row).id, 'custom:z');
+  assert.equal(normalizeInstagramRecord(row).pageUrl, null);
+  assert.equal(normalizeCustomRecord(row).pageUrl, null);
+  assert.deepEqual(extractGeoMediaRows('instagram', { records: [1, 2] }), [1, 2]);
+});
+
 test('row extraction understands each provider envelope', () => {
   assert.deepEqual(extractGeoMediaRows('flickr', { photos: { photo: [1, 2] } }), [1, 2]);
   assert.deepEqual(extractGeoMediaRows('wikimedia', { query: { pages: [1] } }), [1]);
@@ -494,8 +541,18 @@ test('provider selection canonicalizes to registry order and rejects empty', () 
   );
   // "No providers" and "layer off" are the same picture; the codec refuses it.
   assert.equal(normalizeGeoMediaProviderSelection([]), null);
-  assert.equal(normalizeGeoMediaProviderSelection('instagram'), null);
+  assert.equal(normalizeGeoMediaProviderSelection('nonesuch'), null);
   assert.equal(normalizeGeoMediaProviderSelection(null), null);
+  // Instagram IS selectable — not because Meta opened anything up, but because
+  // an operator can stand up their own bridge. It stays `unavailable` in the
+  // registry until GEV_INSTAGRAM_BRIDGE_URL is set, so selecting it without a
+  // bridge simply yields nothing rather than erroring.
+  assert.equal(normalizeGeoMediaProviderSelection('instagram'), 'instagram');
+  assert.equal(
+    normalizeGeoMediaProviderSelection(['instagram', 'flickr']),
+    'flickr,instagram',
+    'registry order, not caller order',
+  );
   assert.equal(DEFAULT_GEO_MEDIA_PROVIDER_SELECTION, 'flickr,wikimedia,mapillary');
 });
 

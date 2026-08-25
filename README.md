@@ -195,7 +195,14 @@ Fourteen live layers. **Ten of them need nothing at all** — no key, no account
 
 ![Diving into the Bahamas and revealing labeled submarine cable routes beneath the globe](docs/media/09-undersea-cables.gif)
 
-**Why isn't Instagram in Geo Media?** Because no terms-compliant way to ask it exists. Instagram's location endpoint was withdrawn in 2018 and nothing replaced it — today's Graph API only returns media for accounts you own. TikTok's research API is academic-only with no geo query, X removed geo search, and Snap Map is partner-only. Rather than hide that, the layer lists those platforms as `UNAVAILABLE` with the reason, and ships **no scraper**. The three sources that *do* answer "what was shot here recently" are the ones wired up. If you hold authorized access to a walled feed, point `GEV_GEO_MEDIA_CUSTOM_URL` at it — see [DATA_SOURCES.md](DATA_SOURCES.md).
+**Why isn't Instagram just another provider?** Because no terms-compliant way to ask it exists. Instagram's location endpoint was withdrawn in 2018 and nothing replaced it — today's Graph API only returns media for accounts you own. TikTok's research API is academic-only with no geo query, X removed geo search, and Snap Map is partner-only. Rather than hide that, the layer lists those platforms as `UNAVAILABLE` with the reason, and **the app never scrapes anything**.
+
+You can still get Meta data, two ways:
+
+- 🟢 **[Meta Content Library](https://transparency.meta.com/researchtools/meta-content-library/)** — Meta's own sanctioned research access to public Instagram/Facebook/Threads content. Gated to approved academic and non-profit researchers via ICPSR/SOMAR (the enclave carries a monthly fee since Jan 2026). No ban risk. Wire it in via `GEV_GEO_MEDIA_CUSTOM_URL`.
+- 🔴 **A bridge you run yourself** — `GEV_INSTAGRAM_BRIDGE_URL` points the layer at your own process wrapping Instagram's unofficial mobile API. A reference implementation ships as [`tools/instagram-geo-bridge.py`](tools/README.md). **It violates Meta's ToS and the account can be permanently banned** — use a throwaway. Off unless you set the variable; the panel marks it `IG⚠` and the bridge throttles hard to keep that account alive.
+
+Either way the app treats what comes back as untrusted input. See [DATA_SOURCES.md](DATA_SOURCES.md).
 
 **Missing a layer you want?** Open an issue — or add it and send the PR.
 

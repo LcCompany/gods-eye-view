@@ -148,12 +148,19 @@ export const GEO_MEDIA_PROVIDERS = Object.freeze([
     id: 'instagram',
     label: 'Instagram',
     short: 'IG',
+    // Unavailable IN THIS APP by default. There is no endpoint this repo can
+    // call: Meta withdrew the location API in 2018, and the Graph API returns
+    // only media you own. It becomes queryable when the OPERATOR stands up
+    // their own bridge and points GEV_INSTAGRAM_BRIDGE_URL at it — see
+    // `tools/instagram-geo-bridge.py` and the warnings that come with it.
     state: 'unavailable',
-    keyEnvVar: null,
-    keyRequired: false,
+    keyEnvVar: 'GEV_INSTAGRAM_BRIDGE_URL',
+    keyRequired: true,
     accent: '#c13584',
-    reason: 'No public location API since 2018. Graph API returns only media you own.',
-    blurb: 'Location browsing was withdrawn by Meta; scraping is not implemented.',
+    maxRadiusKm: 10,
+    unofficial: true,
+    reason: 'No public location API since 2018. Needs a self-hosted bridge (GEV_INSTAGRAM_BRIDGE_URL).',
+    blurb: 'Operator-hosted bridge over Instagram\'s unofficial mobile API. Violates Meta\'s ToS and risks the account it authenticates with.',
   }),
   Object.freeze({
     id: 'tiktok',
@@ -206,6 +213,7 @@ export const GEO_MEDIA_PROVIDER_CODES = Object.freeze({
   wikimedia: 'w',
   mapillary: 'm',
   custom: 'c',
+  instagram: 'i',
 });
 const CODE_TO_PROVIDER = Object.freeze(Object.fromEntries(
   Object.entries(GEO_MEDIA_PROVIDER_CODES).map(([id, code]) => [code, id]),
@@ -766,39 +774,53 @@ export function normalizeMapillaryRecord(raw) {
 }
 
 /**
- * Validate and canonicalize a record supplied by a custom operator endpoint.
- * Everything is re-checked: a bring-your-own adapter is untrusted input, and a
- * malformed row must be dropped rather than rendered at 0/0 or with an
- * attacker-chosen `pageUrl` scheme.
- * @param {object} raw Candidate record from the custom feed.
- * @returns {GeoMediaRecord|null} Record, or null when unusable.
+ * Build a normalizer for records supplied by an OPERATOR-HOSTED BRIDGE.
+ *
+ * A bridge is a process this repo does not control, written by whoever stood it
+ * up, often wrapping an unofficial API that returns whatever it returns. So
+ * every field is re-checked here rather than trusted: a malformed row is
+ * dropped instead of being rendered at 0/0, and a media URL that is not plain
+ * HTTPS is discarded rather than handed to `new Image()` or `window.open()`.
+ * `javascript:` and `data:` in particular must never survive this function —
+ * `pageUrl` is passed to window.open on the second click.
+ *
+ * @param {string} providerId Provider the bridge speaks for.
+ * @returns {(raw: object) => GeoMediaRecord|null} Row normalizer.
  */
-export function normalizeCustomRecord(raw) {
-  const nativeId = text(raw?.id);
-  const lat = finite(raw?.lat);
-  const lon = finite(raw?.lon);
-  if (!nativeId || lat === null || lon === null) return null;
-  if (lat < -90 || lat > 90 || lon < -180 || lon > 180) return null;
-  const httpOnly = (value) => {
-    const url = text(value);
-    if (!url) return null;
-    return /^https:\/\//i.test(url) ? url : null;
-  };
-  const captured = finite(raw?.capturedAtMs);
-  return {
-    id: `custom:${nativeId}`,
-    provider: 'custom',
-    kind: raw?.kind === 'video' ? 'video' : 'photo',
-    lat,
-    lon,
-    capturedAtMs: captured,
-    title: text(raw?.title) || 'Untitled',
-    author: text(raw?.author),
-    thumbnailUrl: httpOnly(raw?.thumbnailUrl),
-    pageUrl: httpOnly(raw?.pageUrl),
-    license: text(raw?.license),
+export function createBridgeRecordNormalizer(providerId) {
+  const provider = String(providerId);
+  return function normalizeBridgeRecord(raw) {
+    const nativeId = text(raw?.id);
+    const lat = finite(raw?.lat);
+    const lon = finite(raw?.lon);
+    if (!nativeId || lat === null || lon === null) return null;
+    if (lat < -90 || lat > 90 || lon < -180 || lon > 180) return null;
+    const httpsOnly = (value) => {
+      const url = text(value);
+      if (!url) return null;
+      return /^https:\/\//i.test(url) ? url : null;
+    };
+    return {
+      id: `${provider}:${nativeId}`,
+      provider,
+      kind: raw?.kind === 'video' ? 'video' : 'photo',
+      lat,
+      lon,
+      capturedAtMs: finite(raw?.capturedAtMs),
+      title: text(raw?.title) || 'Untitled',
+      author: text(raw?.author),
+      thumbnailUrl: httpsOnly(raw?.thumbnailUrl),
+      pageUrl: httpsOnly(raw?.pageUrl),
+      license: text(raw?.license),
+    };
   };
 }
+
+/** Canonicalize one record from the generic operator-supplied feed. */
+export const normalizeCustomRecord = createBridgeRecordNormalizer('custom');
+
+/** Canonicalize one record from a self-hosted Instagram bridge. */
+export const normalizeInstagramRecord = createBridgeRecordNormalizer('instagram');
 
 /** Provider id → row normalizer, for the proxy's fan-out loop. */
 export const GEO_MEDIA_NORMALIZERS = Object.freeze({
@@ -806,6 +828,7 @@ export const GEO_MEDIA_NORMALIZERS = Object.freeze({
   wikimedia: normalizeWikimediaRecord,
   mapillary: normalizeMapillaryRecord,
   custom: normalizeCustomRecord,
+  instagram: normalizeInstagramRecord,
 });
 
 /**
@@ -825,7 +848,9 @@ export function extractGeoMediaRows(providerId, json) {
       return Array.isArray(json?.query?.pages) ? json.query.pages : [];
     case 'mapillary':
       return Array.isArray(json?.data) ? json.data : [];
+    // Both bridges speak the same canonical envelope, by contract.
     case 'custom':
+    case 'instagram':
       return Array.isArray(json?.records) ? json.records : [];
     default:
       return [];
@@ -997,6 +1022,9 @@ export function summarizeGeoMediaProviders(records, outcomes) {
       count: counts.get(provider.id) || 0,
       error: outcome?.error ?? null,
       reason: provider.reason ?? null,
+      // Carried into the UI so a bridge over an unofficial API can never be
+      // presented as an ordinary sanctioned feed.
+      unofficial: provider.unofficial === true,
     };
   });
 }

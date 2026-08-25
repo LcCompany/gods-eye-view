@@ -829,14 +829,21 @@ const geoMediaLayer = {
       // Turning off the last provider would leave the layer on but blank, so
       // that chip is disabled rather than silently ignored.
       const wouldEmpty = isOn && selected.size === 1;
+      // A bridge over an unofficial API never wears the same chip as a
+      // sanctioned feed: it is marked, and its tooltip leads with the risk.
+      const unofficial = state?.unofficial === true;
       chips.push({
         id: `provider-${provider.id}`,
-        label: provider.short,
+        label: unofficial ? `${provider.short}⚠` : provider.short,
         title: state?.state === 'key-missing'
           ? `${provider.label}: set ${provider.keyEnvVar} to enable`
-          : provider.blurb || provider.label,
+          : unofficial
+            ? `UNOFFICIAL — ${provider.blurb}`
+            : provider.blurb || provider.label,
         active: isOn,
-        state: state?.state === 'key-missing' ? 'warn' : state?.state === 'error' ? 'error' : 'idle',
+        state: state?.state === 'error'
+          ? 'error'
+          : (state?.state === 'key-missing' || unofficial) ? 'warn' : 'idle',
         disabled: wouldEmpty,
         params: wouldEmpty ? null : { providers: next },
       });

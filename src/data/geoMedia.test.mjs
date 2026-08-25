@@ -105,10 +105,15 @@ test('setParams accepts valid values and ignores junk', () => {
   assert.equal(geoMediaLayer.getParams().providers, 'flickr,mapillary');
 
   // An all-invalid selection must not blank the layer.
-  geoMediaLayer.setParams({ providers: ['instagram'] });
+  geoMediaLayer.setParams({ providers: ['nonesuch'] });
   assert.equal(geoMediaLayer.getParams().providers, 'flickr,mapillary');
   geoMediaLayer.setParams({ providers: [] });
   assert.equal(geoMediaLayer.getParams().providers, 'flickr,mapillary');
+
+  // Instagram is selectable (an operator can bridge it), and canonicalizes
+  // into registry order like any other provider.
+  geoMediaLayer.setParams({ providers: ['instagram', 'flickr'] });
+  assert.equal(geoMediaLayer.getParams().providers, 'flickr,instagram');
 
   geoMediaLayer.setParams(null);
   geoMediaLayer.setParams('nope');
@@ -136,9 +141,13 @@ test('row chips cover every window and every selectable provider', () => {
   assert.ok(ids.includes('provider-flickr'));
   assert.ok(ids.includes('provider-wikimedia'));
   assert.ok(ids.includes('provider-mapillary'));
-  // A platform with no public geo API is never offered as a toggle.
+  // Instagram is absent here because no bridge is configured in this process,
+  // not because it can never appear — with GEV_INSTAGRAM_BRIDGE_URL set the
+  // proxy reports it as `idle` and the chip shows up (marked unofficial).
   assert.ok(!ids.includes('provider-instagram'));
+  // TikTok and X have no bridge contract at all: nothing to toggle, ever.
   assert.ok(!ids.includes('provider-tiktok'));
+  assert.ok(!ids.includes('provider-x'));
 });
 
 test('the last selected provider cannot be toggled off into a blank layer', () => {
@@ -162,6 +171,12 @@ test('the last selected provider cannot be toggled off into a blank layer', () =
 
 test('stats report the active window and never claim a provider that produced nothing', () => {
   stubOverlayHost();
+  // Set the params this test asserts on rather than inheriting whatever the
+  // previous test left behind — these tests share one module-level layer.
+  geoMediaLayer.setParams({
+    window: DEFAULT_GEO_MEDIA_WINDOW,
+    providers: 'flickr,wikimedia,mapillary',
+  });
   const stats = geoMediaLayer.getStats();
   assert.equal(stats.count, 0);
   assert.equal(stats.window, DEFAULT_GEO_MEDIA_WINDOW);

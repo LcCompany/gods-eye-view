@@ -2278,6 +2278,11 @@ function geoMediaProxy() {
   const flickrKey = () => String(process.env.FLICKR_API_KEY || '').trim();
   const mapillaryToken = () => String(process.env.MAPILLARY_ACCESS_TOKEN || '').trim();
   const customUrl = () => String(process.env.GEV_GEO_MEDIA_CUSTOM_URL || '').trim();
+  const instagramBridgeUrl = () => String(process.env.GEV_INSTAGRAM_BRIDGE_URL || '').trim();
+  /** Operator-hosted bridges, by provider id. Both speak the canonical envelope. */
+  const bridgeUrlFor = (id) => (
+    id === 'custom' ? customUrl() : id === 'instagram' ? instagramBridgeUrl() : ''
+  );
 
   /**
    * Whether a provider can be queried right now, and why not when it cannot.
@@ -2287,8 +2292,9 @@ function geoMediaProxy() {
   function providerAvailability(id) {
     const provider = geoMediaProvider(id);
     if (!provider) return { available: false, state: 'unknown' };
-    if (id === 'custom') {
-      return customUrl()
+    // A bridge-backed provider is unavailable until its operator stands one up.
+    if (id === 'custom' || id === 'instagram') {
+      return bridgeUrlFor(id)
         ? { available: true, state: 'idle' }
         : { available: false, state: 'unavailable' };
     }
@@ -2315,8 +2321,9 @@ function geoMediaProxy() {
         return buildWikimediaRequestUrl(query);
       case 'mapillary':
         return buildMapillaryRequestUrl(query, mapillaryToken(), nowMs);
-      case 'custom': {
-        const base = customUrl();
+      case 'custom':
+      case 'instagram': {
+        const base = bridgeUrlFor(id);
         if (!base) return null;
         const url = new URL(base);
         url.searchParams.set('lat', String(query.lat));
