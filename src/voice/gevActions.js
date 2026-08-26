@@ -176,6 +176,43 @@ const LAYER_ALIASES = new Map([
   ['firms', 'local-firms'],
   ['fires', 'local-firms'],
   ['active fires', 'local-firms'],
+  // Geo Media answers "what was shot here recently". Operators reach for it by
+  // the platform word ("social media", "instagram") even though the feeds are
+  // Flickr/Commons/Mapillary, so those phrasings resolve here rather than
+  // failing as unknown — the layer's own panel explains which sources ran.
+  ['geo media', 'geo-media'],
+  ['media', 'geo-media'],
+  ['photos', 'geo-media'],
+  ['pictures', 'geo-media'],
+  ['social media', 'geo-media'],
+  ['social posts', 'geo-media'],
+  ['posts', 'geo-media'],
+  ['instagram', 'geo-media'],
+  ['flickr', 'geo-media'],
+  ['mapillary', 'geo-media'],
+  ['sar', 'umbra-sar'],
+  ['sar coverage', 'umbra-sar'],
+  ['radar', 'umbra-sar'],
+  ['radar coverage', 'umbra-sar'],
+  ['umbra', 'umbra-sar'],
+  ['satellite imagery', 'umbra-sar'],
+  ['shadow', 'shadow-finder'],
+  ['shadows', 'shadow-finder'],
+  ['shadow finder', 'shadow-finder'],
+  ['shadow analysis', 'shadow-finder'],
+  ['sun position', 'shadow-finder'],
+  ['air quality', 'air-quality'],
+  ['air', 'air-quality'],
+  ['pollution', 'air-quality'],
+  ['smog', 'air-quality'],
+  ['luchtmeetnet', 'air-quality'],
+  ['vessel events', 'vessel-events'],
+  ['fishing', 'vessel-events'],
+  ['fishing watch', 'vessel-events'],
+  ['dark vessels', 'vessel-events'],
+  ['dark ships', 'vessel-events'],
+  ['ais gaps', 'vessel-events'],
+  ['transshipment', 'vessel-events'],
 ]);
 
 const CITY_ALIASES = new Map([

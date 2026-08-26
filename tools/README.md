@@ -180,3 +180,60 @@ node tools/streetview-headings.mjs --lat 30.266476 --lon -97.73719
 # 5. Render a 3D view of the same location from above
 node tools/cesium-render.mjs --lookat-lat 30.266476 --lookat-lon -97.73719 --pitch -90 --height 50 --fov 90 --width 2560 --height-px 1440
 ```
+
+
+---
+
+## instagram-geo-bridge.py
+
+⚠️ **Unofficial. Violates Meta's ToS. Can get the account it uses permanently banned.**
+
+A local HTTP bridge that lets the Geo Media layer show geotagged Instagram
+posts. It wraps Instagram's private mobile API via
+[instagrapi](https://github.com/subzeroid/instagrapi): `location_search(lat, lng)`
+finds nearby location IDs, then `location_medias_recent(pk)` pulls their recent
+media, normalized into the layer's canonical record shape.
+
+It is **not part of the app**. God's Eye View never scrapes anything — it reads a
+bridge you chose to run, and re-validates every field that comes back.
+
+**Consider [Meta Content Library](https://transparency.meta.com/researchtools/meta-content-library/)
+first.** It is Meta's own sanctioned research access to public Instagram content
+(100+ fields, near-real-time), gated to approved academic and non-profit
+researchers via ICPSR/SOMAR. No ban risk, no ToS problem. If you qualify, wire it
+into `GEV_GEO_MEDIA_CUSTOM_URL` instead of running this.
+
+```sh
+pip install instagrapi
+export IG_USERNAME=throwaway_account   # NOT an account you care about
+export IG_PASSWORD=...
+python3 tools/instagram-geo-bridge.py --port 8765
+
+# then, in .env:
+GEV_INSTAGRAM_BRIDGE_URL=http://127.0.0.1:8765/search
+```
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `--port` | `8765` | Listen port |
+| `--host` | `127.0.0.1` | Loopback. The endpoint is unauthenticated — exposing it spends your account's reputation |
+| `--verbose` | off | Debug logging |
+
+### How it protects the account
+
+The layer re-queries whenever the camera settles. Pointed straight at Instagram
+that traffic pattern gets an account banned quickly, so the bridge refuses to
+pass it through:
+
+- **Session reuse** — device fingerprint and session persisted to
+  `~/.gev-instagram-bridge.json` (mode 600). Re-login is the highest-risk action,
+  so it happens only when the saved session dies.
+- **6 s minimum** between upstream calls, enforced globally across concurrent requests.
+- **400 upstream calls/day**. Past the budget the bridge serves cache or empty and
+  stops calling out until the next UTC day.
+- **1 h response cache**, reused by *proximity* (750 m) rather than a rounding
+  grid — a grid has hard boundaries where a 10 m pan buys a fresh call.
+- **3 nearest locations** per query, 24 media each.
+- Window changes re-filter the cache instead of costing a call.
+
+Raising any of these raises your ban risk directly.

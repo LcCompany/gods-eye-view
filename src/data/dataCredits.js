@@ -67,6 +67,51 @@ export const DATA_CREDITS = [
     html: 'Earthquakes: Data courtesy of the U.S. Geological Survey',
   },
   {
+    key: 'global-fishing-watch',
+    html:
+      'Vessel events (fishing, encounters, loitering, port visits, AIS gaps): ' +
+      '<a href="https://globalfishingwatch.org" target="_blank" rel="noopener">Global Fishing Watch</a> ' +
+      '(CC BY-NC 4.0 — <strong>non-commercial use only</strong>)',
+  },
+  {
+    key: 'luchtmeetnet',
+    html:
+      'Air quality (Netherlands): ' +
+      '<a href="https://www.luchtmeetnet.nl" target="_blank" rel="noopener">Luchtmeetnet</a> — ' +
+      'RIVM and regional monitoring partners; bands referenced to the ' +
+      '<a href="https://www.who.int/publications/i/item/9789240034228" target="_blank" rel="noopener">WHO 2021 Global Air Quality Guidelines</a>',
+  },
+  {
+    key: 'umbra-sar',
+    html:
+      'SAR collection footprints: ' +
+      '<a href="https://umbra.space/open-data/" target="_blank" rel="noopener">Umbra Lab Inc — Open Data Program</a> ' +
+      '(CC BY 4.0), via the ' +
+      '<a href="https://registry.opendata.aws/umbra-open-data/" target="_blank" rel="noopener">AWS Registry of Open Data</a>',
+  },
+  {
+    key: 'geo-media-flickr',
+    html:
+      'Geotagged photos &amp; video: ' +
+      '<a href="https://www.flickr.com/services/api/" target="_blank" rel="noopener">Flickr API</a> — ' +
+      'each item remains under its own uploader-selected license',
+  },
+  {
+    key: 'geo-media-wikimedia',
+    html:
+      'Geotagged media: ' +
+      '<a href="https://commons.wikimedia.org" target="_blank" rel="noopener">Wikimedia Commons</a> — ' +
+      'per-file licenses (CC BY-SA, CC0, public domain); the license shown on a ' +
+      'selected item is the one that governs it',
+  },
+  {
+    key: 'geo-media-mapillary',
+    html:
+      'Street-level imagery: ' +
+      '<a href="https://www.mapillary.com" target="_blank" rel="noopener">Mapillary</a> ' +
+      '(CC BY-SA 4.0)',
+  },
+  {
     key: 'overpass',
     html:
       'Road geometry (traffic): ' +

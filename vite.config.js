@@ -18,6 +18,12 @@
  *  13. Weather effects — camera-local Open-Meteo observations without news/geocoding overhead
  *  14. Rocket launches — recent Launch Library 2 mission metadata
  *  15. Radio Browser — public-domain station directory and click counting
+ *  16. Geo media — geotagged public photos/videos (Flickr, Wikimedia Commons,
+ *      Mapillary) within a trailing time window, plus a same-origin thumbnail relay
+ *  17. Umbra SAR — open synthetic-aperture-radar collection footprints, indexed
+ *      from a static STAC catalogue on AWS Open Data (CC BY 4.0, keyless)
+ *  18. Luchtmeetnet — live Dutch national air-quality measurements (RIVM, keyless)
+ *  19. Global Fishing Watch — AIS-derived vessel events incl. AIS gaps (BYOK, CC BY-NC)
  *
  * Also exposes Cesium and Google 3D Tiles API keys to the
  * client via `import.meta.env.*` defines.
@@ -40,6 +46,62 @@ import {
   isOverBudget as isTomTomOverBudget,
 } from './src/data/tomtomTiles.js';
 import { filterTrailing24h, parseFirmsCsv } from './src/data/firmsCsv.js';
+import {
+  GEO_MEDIA_NORMALIZERS,
+  GEO_MEDIA_PROVIDERS,
+  buildFlickrRequestUrl,
+  buildMapillaryRequestUrl,
+  buildWikimediaRequestUrl,
+  dedupeGeoMediaRecords,
+  extractGeoMediaRows,
+  filterGeoMediaByRadius,
+  filterGeoMediaByWindow,
+  geoMediaCacheKey,
+  geoMediaProvider,
+  mergeWikimediaPages,
+  normalizeGeoMediaQuery,
+  normalizeWikimediaRecord,
+  sortGeoMediaRecords,
+  wikimediaContinuation,
+  wikimediaPageBudget,
+} from './src/data/geoMediaProviders.js';
+import {
+  UMBRA_MAX_CATALOG_FETCHES,
+  UMBRA_MAX_CRAWL_DEPTH,
+  UMBRA_MAX_ITEMS,
+  UMBRA_STAC_ROOT,
+  normalizeUmbraItem,
+  selectUmbraCollects,
+  stacLinks,
+  summarizeUmbraIndex,
+} from './src/data/umbraCatalog.js';
+import {
+  AIR_POLLUTANT_IDS,
+  DEFAULT_AIR_POLLUTANT,
+  buildMeasurementsUrl,
+  buildStationDetailUrl,
+  buildStationListUrl,
+  extractStationNumbers,
+  joinAirObservations,
+  normalizeAirReading,
+  normalizeAirStation,
+  normalizeAirPollutant,
+  paginationPages,
+} from './src/data/airQualityCatalog.js';
+import {
+  DEFAULT_VESSEL_EVENT_TYPES,
+  DEFAULT_VESSEL_EVENT_WINDOW,
+  GFW_EVENTS_URL,
+  VESSEL_EVENT_TYPE_IDS,
+  VESSEL_EVENT_WINDOW_IDS,
+  buildEventsBody,
+  buildEventsQuery,
+  dedupeVesselEvents,
+  extractEventRows,
+  normalizeVesselEvent,
+  normalizeVesselEventTypes,
+  sortVesselEvents,
+} from './src/data/fishingWatchCatalog.js';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { defineConfig, loadEnv } from 'vite';
@@ -2164,6 +2226,1024 @@ function firmsProxy() {
         } catch (err) {
           console.warn('[firms-proxy] error:', err?.message || err);
           sendJson(500, { error: 'firms proxy error' });
+        }
+      });
+    },
+  };
+}
+
+/**
+ * Geo-media proxy: geotagged public photos and videos near a point, within a
+ * trailing time window. Fans out to Flickr, Wikimedia Commons, and Mapillary,
+ * normalizes every row through the SHARED pure module the browser layer also
+ * imports (src/data/geoMediaProviders.js), and returns one merged record set.
+ *
+ * Three jobs the browser cannot do for itself:
+ *
+ *  1. KEYS. Flickr and Mapillary credentials stay in this process. Nothing
+ *     key-bearing is ever handed to the client, and no upstream URL is logged
+ *     (they embed the key in a query parameter).
+ *  2. CORS. Neither Flickr's REST endpoint nor Mapillary's Graph API sends
+ *     usable CORS headers for a browser fetch.
+ *  3. CANVAS SAFETY. Thumbnails are re-served same-origin through
+ *     `/api/geo-media/thumb`, because the world-overlay compositor draws them
+ *     into a shared 2D canvas and a cross-origin image would taint it.
+ *
+ * The thumbnail relay is capability-scoped, NOT host-allowlisted: it will only
+ * fetch a URL this proxy itself minted into a search response (bounded LRU).
+ * A host allowlist would either be too tight (Mapillary hands back rotating,
+ * signed CDN hosts) or too loose (an open relay is an SSRF hole). Exact-match
+ * against what we already published is both.
+ *
+ * Endpoints:
+ *   GET /api/geo-media/status  → per-provider availability and key presence
+ *   GET /api/geo-media/search  → merged, deduped, window-filtered records
+ *   GET /api/geo-media/thumb   → same-origin relay for one published thumbnail
+ *
+ * @returns {import('vite').Plugin}
+ */
+/**
+ * Bounded capability list of thumbnail URLs the geo-media proxy has published.
+ *
+ * This is the SSRF boundary for `/api/geo-media/thumb`: the relay fetches a URL
+ * only if this proxy itself minted it into a search response. A host allowlist
+ * was rejected — Mapillary hands back rotating, signed CDN hosts, so any list
+ * loose enough to serve it is loose enough to serve an attacker's host too.
+ *
+ * Bounded because it grows with every query. Eviction is oldest-first, and a
+ * re-published URL is re-inserted so a thumbnail still on screen keeps its
+ * place rather than aging out under a burst of new queries.
+ *
+ * @param {number} max Maximum retained URLs.
+ * @returns {{allow: (url: string) => void, has: (url: string) => boolean,
+ *   size: () => number}}
+ */
+export function createGeoMediaThumbnailAllowlist(max) {
+  const limit = Math.max(1, Math.floor(Number(max) || 1));
+  const urls = new Set();
+  return {
+    allow(url) {
+      if (typeof url !== 'string' || !url) return;
+      urls.delete(url);
+      urls.add(url);
+      while (urls.size > limit) urls.delete(urls.values().next().value);
+    },
+    has(url) {
+      return typeof url === 'string' && url !== '' && urls.has(url);
+    },
+    size() {
+      return urls.size;
+    },
+  };
+}
+
+function geoMediaProxy() {
+  /** Search results are cheap to re-fetch but rate-limited upstream. */
+  const TTL_MS = 5 * 60_000;
+  /** Bounded result cache — one entry per quantized query. */
+  const CACHE_MAX = 120;
+  /** How many minted thumbnail URLs stay relayable. ~30 queries' worth. */
+  const THUMB_ALLOW_MAX = 4000;
+  const UPSTREAM_TIMEOUT_MS = 15_000;
+  const THUMB_TIMEOUT_MS = 12_000;
+  /** Hard ceiling on a relayed thumbnail. Real ones are 10–120 KB. */
+  const THUMB_MAX_BYTES = 4 * 1024 * 1024;
+
+  /** @type {Map<string, {at: number, payload: object}>} LRU by insertion order. */
+  const cache = new Map();
+  /** @type {Map<string, Promise<object>>} Single-flight per cache key. */
+  const inflight = new Map();
+  /** Thumbnail URLs this proxy has published — the relay's capability list. */
+  const thumbAllow = createGeoMediaThumbnailAllowlist(THUMB_ALLOW_MAX);
+
+  const flickrKey = () => String(process.env.FLICKR_API_KEY || '').trim();
+  const mapillaryToken = () => String(process.env.MAPILLARY_ACCESS_TOKEN || '').trim();
+  const customUrl = () => String(process.env.GEV_GEO_MEDIA_CUSTOM_URL || '').trim();
+  const instagramBridgeUrl = () => String(process.env.GEV_INSTAGRAM_BRIDGE_URL || '').trim();
+  /** Operator-hosted bridges, by provider id. Both speak the canonical envelope. */
+  const bridgeUrlFor = (id) => (
+    id === 'custom' ? customUrl() : id === 'instagram' ? instagramBridgeUrl() : ''
+  );
+
+  /**
+   * Whether a provider can be queried right now, and why not when it cannot.
+   * @param {string} id Provider id.
+   * @returns {{available: boolean, state: string}}
+   */
+  function providerAvailability(id) {
+    const provider = geoMediaProvider(id);
+    if (!provider) return { available: false, state: 'unknown' };
+    // A bridge-backed provider is unavailable until its operator stands one up.
+    if (id === 'custom' || id === 'instagram') {
+      return bridgeUrlFor(id)
+        ? { available: true, state: 'idle' }
+        : { available: false, state: 'unavailable' };
+    }
+    if (provider.state !== 'live') return { available: false, state: 'unavailable' };
+    if (!provider.keyRequired) return { available: true, state: 'idle' };
+    const key = id === 'flickr' ? flickrKey() : id === 'mapillary' ? mapillaryToken() : '';
+    return key
+      ? { available: true, state: 'idle' }
+      : { available: false, state: 'key-missing' };
+  }
+
+  /**
+   * Build the upstream URL for one provider, or null when it cannot be queried.
+   * @param {string} id Provider id.
+   * @param {object} query Normalized query.
+   * @param {number} nowMs Reference time.
+   * @returns {string|null}
+   */
+  function upstreamUrlFor(id, query, nowMs) {
+    switch (id) {
+      case 'flickr':
+        return buildFlickrRequestUrl(query, flickrKey(), nowMs);
+      case 'wikimedia':
+        return buildWikimediaRequestUrl(query);
+      case 'mapillary':
+        return buildMapillaryRequestUrl(query, mapillaryToken(), nowMs);
+      case 'custom':
+      case 'instagram': {
+        const base = bridgeUrlFor(id);
+        if (!base) return null;
+        const url = new URL(base);
+        url.searchParams.set('lat', String(query.lat));
+        url.searchParams.set('lon', String(query.lon));
+        url.searchParams.set('radiusKm', String(query.radiusKm));
+        url.searchParams.set('window', query.windowId);
+        url.searchParams.set('limit', String(query.limit));
+        return url.toString();
+      }
+      default:
+        return null;
+    }
+  }
+
+  /** One JSON GET against a provider. Throws on transport or HTTP failure. */
+  async function fetchUpstreamJson(url) {
+    const res = await fetch(url, {
+      signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
+      headers: {
+        Accept: 'application/json',
+        // Commons asks API clients to identify themselves with a contact point.
+        'User-Agent': 'gods-eye-view-geo-media/1.0 (+https://github.com/bilawalsidhu/gods-eye-view)',
+      },
+    });
+    // Never surface the upstream status text or URL — both can echo the key.
+    if (!res.ok) throw Object.assign(new Error(`HTTP ${res.status}`), { httpStatus: res.status });
+    return res.json();
+  }
+
+  /**
+   * Walk Commons `continue` pages, because `geosearch` cannot filter by date.
+   *
+   * The generator is pinned to the imageinfo batch limit — asking it for more
+   * returns pages WITHOUT imageinfo, which are unusable — so extra candidates
+   * for a bounded window come from following the continuation instead. The walk
+   * stops early once enough in-window records exist to satisfy the query, so
+   * the common case still costs one request.
+   *
+   * @param {object} query Normalized query.
+   * @param {number} nowMs Reference time.
+   * @returns {Promise<object[]>} Normalized records across every page walked.
+   */
+  async function queryWikimediaPages(query, nowMs) {
+    const budget = wikimediaPageBudget(query);
+    const batches = [];
+    const normalizeAll = () => mergeWikimediaPages(batches)
+      .map((row) => normalizeWikimediaRecord(row))
+      .filter(Boolean);
+    let continuation = null;
+    for (let page = 0; page < budget; page += 1) {
+      const json = await fetchUpstreamJson(buildWikimediaRequestUrl(query, continuation));
+      batches.push(extractGeoMediaRows('wikimedia', json));
+      continuation = wikimediaContinuation(json);
+      if (!continuation) break;
+      // Count only what would actually survive the window, or a landmark with
+      // hundreds of old uploads would stop the walk on its first page. Rows are
+      // merged across pages first — see mergeWikimediaPages.
+      if (filterGeoMediaByWindow(normalizeAll(), query.windowId, nowMs).length >= query.limit) {
+        break;
+      }
+    }
+    return normalizeAll();
+  }
+
+  /**
+   * Query one provider and normalize its rows. Never throws: a provider that
+   * fails reports its own outcome so one dead upstream cannot empty the layer.
+   * @param {string} id Provider id.
+   * @param {object} query Normalized query.
+   * @param {number} nowMs Reference time.
+   * @returns {Promise<{outcome: object, records: object[]}>}
+   */
+  async function queryProvider(id, query, nowMs) {
+    const availability = providerAvailability(id);
+    if (!availability.available) {
+      return { outcome: { id, state: availability.state, error: null }, records: [] };
+    }
+    try {
+      if (id === 'wikimedia') {
+        return {
+          outcome: { id, state: 'ok', error: null },
+          records: await queryWikimediaPages(query, nowMs),
+        };
+      }
+      const url = upstreamUrlFor(id, query, nowMs);
+      if (!url) return { outcome: { id, state: 'unavailable', error: null }, records: [] };
+      const json = await fetchUpstreamJson(url);
+      // Flickr reports application errors inside a 200 body.
+      if (id === 'flickr' && json?.stat === 'fail') {
+        return { outcome: { id, state: 'error', error: 'upstream rejected the query' }, records: [] };
+      }
+      const normalize = GEO_MEDIA_NORMALIZERS[id];
+      const records = extractGeoMediaRows(id, json)
+        .map((row) => normalize(row))
+        .filter(Boolean);
+      return { outcome: { id, state: 'ok', error: null }, records };
+    } catch (err) {
+      const reason = Number.isFinite(err?.httpStatus)
+        ? `HTTP ${err.httpStatus}`
+        : (err?.name === 'TimeoutError' ? 'upstream timeout' : 'upstream unreachable');
+      console.warn(`[geo-media-proxy] ${id} query failed: ${err?.message || err}`);
+      return { outcome: { id, state: 'error', error: reason }, records: [] };
+    }
+  }
+
+  /**
+   * Run one full fan-out and shape the response payload.
+   * Providers are queried in PARALLEL — unlike FIRMS, these are distinct
+   * services with independent quotas, so serializing them would only add
+   * latency without protecting anyone's rate limit.
+   * @param {object} query Normalized query.
+   * @returns {Promise<object>} Response payload.
+   */
+  async function runSearch(query) {
+    const nowMs = Date.now();
+    const results = await Promise.all(
+      query.providers.map((id) => queryProvider(id, query, nowMs)),
+    );
+
+    const merged = results.flatMap((result) => result.records);
+    // Radius first (it is the cheap geometric cut), then the window, then
+    // identity. Ordering matters only for cost, not for the result set.
+    const records = sortGeoMediaRecords(dedupeGeoMediaRecords(
+      filterGeoMediaByWindow(filterGeoMediaByRadius(merged, query), query.windowId, nowMs),
+    )).slice(0, query.limit);
+
+    // Publish thumbnails as relayable and rewrite them to the same-origin
+    // relay path, so the client never learns (or hotlinks) the CDN URL.
+    for (const item of records) {
+      if (!item.thumbnailUrl) continue;
+      thumbAllow.allow(item.thumbnailUrl);
+      item.thumbnailUrl = `/api/geo-media/thumb?u=${encodeURIComponent(item.thumbnailUrl)}`;
+    }
+
+    return {
+      fetchedAt: nowMs,
+      query: {
+        lat: query.lat,
+        lon: query.lon,
+        radiusKm: query.radiusKm,
+        window: query.windowId,
+      },
+      providers: results.map((result) => result.outcome),
+      count: records.length,
+      records,
+    };
+  }
+
+  /** Cached, single-flighted search. */
+  async function search(query) {
+    const key = geoMediaCacheKey(query);
+    const hit = cache.get(key);
+    if (hit && Date.now() - hit.at < TTL_MS) return { ...hit.payload, cached: true };
+    if (!inflight.has(key)) {
+      inflight.set(key, runSearch(query)
+        .then((payload) => {
+          cache.set(key, { at: Date.now(), payload });
+          while (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value);
+          return payload;
+        })
+        .finally(() => inflight.delete(key)));
+    }
+    const payload = await inflight.get(key);
+    return { ...payload, cached: false };
+  }
+
+  return {
+    name: 'geo-media-proxy',
+    configureServer(server) {
+      server.middlewares.use('/api/geo-media', async (req, res) => {
+        const sendJson = (status, obj) => {
+          if (res.headersSent) return;
+          res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+          res.end(JSON.stringify(obj));
+        };
+        try {
+          const raw = String(req.url || '');
+          const subPath = raw.split('?')[0] || '/';
+          const params = new URLSearchParams(raw.slice(raw.indexOf('?') + 1));
+
+          if (subPath === '/status' || subPath === '/') {
+            sendJson(200, {
+              ttlMs: TTL_MS,
+              providers: GEO_MEDIA_PROVIDERS.map((provider) => {
+                const availability = providerAvailability(provider.id);
+                return {
+                  id: provider.id,
+                  label: provider.label,
+                  short: provider.short,
+                  accent: provider.accent,
+                  state: availability.available ? 'idle' : availability.state,
+                  keyRequired: provider.keyRequired,
+                  keyEnvVar: provider.keyEnvVar,
+                  reason: provider.reason ?? null,
+                  blurb: provider.blurb ?? null,
+                };
+              }),
+            });
+            return;
+          }
+
+          if (subPath === '/thumb') {
+            const target = params.get('u') || '';
+            // Capability check: only a URL this proxy published is fetchable.
+            if (!thumbAllow.has(target)) {
+              sendJson(403, { error: 'thumbnail not published by this proxy' });
+              return;
+            }
+            const upstream = await fetch(target, {
+              signal: AbortSignal.timeout(THUMB_TIMEOUT_MS),
+              headers: { 'User-Agent': 'gods-eye-view-geo-media/1.0' },
+            });
+            if (!upstream.ok || !upstream.body) {
+              sendJson(502, { error: 'thumbnail fetch failed' });
+              return;
+            }
+            const type = String(upstream.headers.get('content-type') || '');
+            // Relay images only. An upstream that answers with HTML is an
+            // error page, not a thumbnail.
+            if (!/^image\//i.test(type)) {
+              sendJson(502, { error: 'thumbnail is not an image' });
+              return;
+            }
+            const declared = Number(upstream.headers.get('content-length'));
+            if (Number.isFinite(declared) && declared > THUMB_MAX_BYTES) {
+              sendJson(502, { error: 'thumbnail too large' });
+              return;
+            }
+            const buffer = Buffer.from(await upstream.arrayBuffer());
+            if (buffer.byteLength > THUMB_MAX_BYTES) {
+              sendJson(502, { error: 'thumbnail too large' });
+              return;
+            }
+            res.writeHead(200, {
+              'Content-Type': type,
+              'Content-Length': String(buffer.byteLength),
+              // Thumbnails are immutable content at a stable URL; let the
+              // browser keep them across camera moves.
+              'Cache-Control': 'public, max-age=3600',
+            });
+            res.end(buffer);
+            return;
+          }
+
+          if (subPath !== '/search') {
+            sendJson(404, { error: 'unknown geo-media endpoint' });
+            return;
+          }
+
+          const query = normalizeGeoMediaQuery({
+            lat: params.get('lat'),
+            lon: params.get('lon'),
+            radiusKm: params.get('radiusKm'),
+            windowId: params.get('window'),
+            providers: params.get('providers'),
+            limit: params.get('limit'),
+          });
+          if (!query) {
+            sendJson(400, { error: 'invalid lat/lon' });
+            return;
+          }
+          sendJson(200, await search(query));
+        } catch (err) {
+          console.warn('[geo-media-proxy] error:', err?.message || err);
+          sendJson(500, { error: 'geo-media proxy error' });
+        }
+      });
+    },
+  };
+}
+
+/**
+ * Global Fishing Watch vessel-events proxy: AIS-derived records of what ships
+ * DID — fished, met at sea, loitered, called at port, or went dark.
+ *
+ * THREE THINGS THIS PROXY EXISTS FOR
+ * ----------------------------------
+ *  1. The token. GFW requires a bearer token that must be requested from them;
+ *     it stays in this process and never reaches the browser.
+ *  2. POST. GFW's GET form filters only by pre-registered region ids (EEZs,
+ *     MPAs). An arbitrary camera-shaped polygon is only accepted in the POST
+ *     body's `geometry`, so a globe layer has no GET option.
+ *  3. Honesty about failure. Without a token the layer must say KEY REQUIRED
+ *     rather than render an empty ocean, because "no events here" and "we never
+ *     asked" look identical on a map.
+ *
+ * NON-COMMERCIAL DATA. GFW's APIs are CC BY-NC 4.0 and their terms exclude
+ * commercial use, works for hire, and internal use supporting a commercial
+ * product. The repository's MIT code license does not extend to this data —
+ * see DATA_SOURCES.md, which flags the same trap for the TeleGeography cables.
+ *
+ * UNVERIFIED AGAINST LIVE DATA. This request shape follows the published v3
+ * contract but could not be exercised during development: `GET /v3/events`
+ * without a token returns `401 {"error":"invalid token"}` (confirmed
+ * 2026-08-26). Upstream errors are therefore surfaced with their real status
+ * instead of being flattened into an empty result, so a contract mismatch shows
+ * up as a visible error the first time someone runs it with a real token.
+ *
+ * @returns {import('vite').Plugin}
+ */
+function fishingWatchProxy() {
+  /** Events are historical analysis products; they do not move minute to minute. */
+  const TTL_MS = 15 * 60_000;
+  const CACHE_MAX = 60;
+  const UPSTREAM_TIMEOUT_MS = 25_000;
+
+  /** @type {Map<string, {at: number, payload: object}>} */
+  const cache = new Map();
+  /** @type {Map<string, Promise<object>>} */
+  const inflight = new Map();
+
+  const token = () => String(process.env.GFW_API_TOKEN || '').trim();
+
+  async function runQuery(types, windowId, box) {
+    const body = buildEventsBody({ types, box });
+    const params = buildEventsQuery({ windowId, nowMs: Date.now() });
+    if (!body || !params) return { error: 'invalid query', events: [] };
+
+    const res = await fetch(`${GFW_EVENTS_URL}?${params}`, {
+      method: 'POST',
+      signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
+      headers: {
+        Authorization: `Bearer ${token()}`,
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        'User-Agent': 'gods-eye-view-fishing-watch/1.0 (+https://github.com/bilawalsidhu/gods-eye-view)',
+      },
+      body: JSON.stringify(body),
+    });
+    if (!res.ok) {
+      // Never echo the upstream body: it can quote the Authorization header.
+      // The status alone distinguishes the cases that matter (401 bad token,
+      // 403 scope, 422 contract mismatch, 429 quota).
+      return { error: `upstream HTTP ${res.status}`, events: [] };
+    }
+    const payload = await res.json();
+    const events = sortVesselEvents(dedupeVesselEvents(
+      extractEventRows(payload).map((row) => normalizeVesselEvent(row)).filter(Boolean),
+    ));
+    return {
+      error: null,
+      events,
+      // `total` is GFW's count BEFORE our dedupe, so it is reported separately
+      // rather than being passed off as the number of markers drawn.
+      upstreamTotal: Number.isFinite(payload?.total) ? payload.total : null,
+    };
+  }
+
+  return {
+    name: 'fishing-watch-proxy',
+    configureServer(server) {
+      server.middlewares.use('/api/vessel-events', async (req, res) => {
+        const sendJson = (status, obj) => {
+          if (res.headersSent) return;
+          res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+          res.end(JSON.stringify(obj));
+        };
+        try {
+          const raw = String(req.url || '');
+          const subPath = raw.split('?')[0] || '/';
+          const params = new URLSearchParams(raw.slice(raw.indexOf('?') + 1));
+
+          if (subPath === '/status') {
+            sendJson(200, {
+              hasKey: Boolean(token()),
+              ttlMs: TTL_MS,
+              types: VESSEL_EVENT_TYPE_IDS,
+              windows: VESSEL_EVENT_WINDOW_IDS,
+              license: 'CC-BY-NC-4.0',
+            });
+            return;
+          }
+          if (subPath !== '/events' && subPath !== '/') {
+            sendJson(404, { error: 'unknown vessel-events endpoint' });
+            return;
+          }
+          const selected = normalizeVesselEventTypes(params.get('types'))
+            || DEFAULT_VESSEL_EVENT_TYPES.join(',');
+          const windowId = VESSEL_EVENT_WINDOW_IDS.includes(params.get('window'))
+            ? params.get('window')
+            : DEFAULT_VESSEL_EVENT_WINDOW;
+          const num = (name) => {
+            const value = params.get(name);
+            if (value === null || value.trim() === '') return undefined;
+            const parsed = Number(value);
+            return Number.isFinite(parsed) ? parsed : undefined;
+          };
+          const box = {
+            west: num('west'), south: num('south'), east: num('east'), north: num('north'),
+          };
+          // Validate the REQUEST before checking the key. A malformed bbox is
+          // malformed whether or not a token exists, and answering it with
+          // "no key" would send a developer chasing the wrong problem.
+          if (Object.values(box).some((v) => v === undefined)) {
+            sendJson(400, { error: 'invalid bounding box' });
+            return;
+          }
+          if (!token()) {
+            // A distinct signal, not an empty success: an unkeyed ocean and a
+            // quiet ocean must not look the same.
+            sendJson(200, { hasKey: false, error: null, count: 0, events: [] });
+            return;
+          }
+
+          const key = [
+            selected, windowId,
+            ...['west', 'south', 'east', 'north'].map((k) => box[k].toFixed(2)),
+          ].join('|');
+          const hit = cache.get(key);
+          if (hit && Date.now() - hit.at < TTL_MS) {
+            sendJson(200, { ...hit.payload, cached: true });
+            return;
+          }
+          if (!inflight.has(key)) {
+            inflight.set(key, runQuery(selected.split(','), windowId, box)
+              .then((result) => {
+                const payload = {
+                  hasKey: true,
+                  window: windowId,
+                  types: selected,
+                  error: result.error,
+                  upstreamTotal: result.upstreamTotal ?? null,
+                  count: result.events.length,
+                  events: result.events,
+                };
+                // Only cache a clean answer; an error must be retried rather
+                // than pinned for fifteen minutes.
+                if (!result.error) cache.set(key, { at: Date.now(), payload });
+                while (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value);
+                return payload;
+              })
+              .catch((err) => {
+                const reason = err?.name === 'TimeoutError' ? 'upstream timeout' : 'upstream unreachable';
+                console.warn('[fishing-watch-proxy] query failed:', err?.message || err);
+                return { hasKey: true, error: reason, count: 0, events: [] };
+              })
+              .finally(() => inflight.delete(key)));
+          }
+          sendJson(200, { ...(await inflight.get(key)), cached: false });
+        } catch (err) {
+          console.warn('[fishing-watch-proxy] error:', err?.message || err);
+          sendJson(500, { error: 'vessel-events proxy error' });
+        }
+      });
+    },
+  };
+}
+
+/**
+ * Luchtmeetnet air-quality proxy: live measurements from the Dutch national
+ * air-quality network (operated by RIVM). Keyless.
+ *
+ * Two caches with very different lifetimes, because the upstream separates
+ * what a station IS from what it MEASURED and the two refresh nothing alike:
+ *
+ *   - The STATION CATALOGUE costs ~130 requests to build (5 list pages, then
+ *     one detail call per station because the list carries no coordinates) and
+ *     changes maybe twice a year. Built once, cached on disk for a week, and
+ *     built in the BACKGROUND so the first browser request is not held for it.
+ *   - MEASUREMENTS cost ONE request for the whole network per pollutant
+ *     (measured: 266 rows covering 87 stations for a 3-hour NO2 window), and
+ *     go stale hourly. Cached for five minutes, single-flighted per pollutant.
+ *
+ * The upstream 302-redirects `/measurements` to a different host, so redirects
+ * are followed here rather than treated as failures.
+ *
+ * @returns {import('vite').Plugin}
+ */
+function luchtmeetnetProxy() {
+  const STATIONS_TTL_MS = 7 * 24 * 3600_000;
+  const MEASUREMENTS_TTL_MS = 5 * 60_000;
+  const FETCH_TIMEOUT_MS = 20_000;
+  const CATALOG_CONCURRENCY = 8;
+  /** Runaway guard: the real network is ~125 stations. */
+  const MAX_STATIONS = 600;
+  const CACHE_DIR = path.join(process.cwd(), '.gev-cache');
+  const CACHE_PATH = path.join(CACHE_DIR, 'luchtmeetnet-stations.json');
+
+  /** @type {?{at: number, stations: object[]}} */
+  let stationsCache = null;
+  let diskChecked = false;
+  /** @type {?Promise<void>} */
+  let buildingStations = null;
+  let lastBuildError = null;
+  /** @type {Map<string, {at: number, readings: object[]}>} */
+  const measurementCache = new Map();
+  /** @type {Map<string, Promise<object[]>>} */
+  const measurementInflight = new Map();
+
+  async function readDiskOnce() {
+    if (diskChecked) return;
+    diskChecked = true;
+    try {
+      const parsed = JSON.parse(await fsp.readFile(CACHE_PATH, 'utf8'));
+      if (Number.isFinite(parsed?.at) && Array.isArray(parsed?.stations)) stationsCache = parsed;
+    } catch { /* no disk cache yet */ }
+  }
+
+  async function writeDisk(entry) {
+    try {
+      await fsp.mkdir(CACHE_DIR, { recursive: true });
+      await fsp.writeFile(CACHE_PATH, JSON.stringify(entry), 'utf8');
+    } catch (err) {
+      console.warn('[luchtmeetnet-proxy] cache write failed:', err?.message || err);
+    }
+  }
+
+  async function fetchJson(url) {
+    const res = await fetch(url, {
+      // The measurements endpoint 302s to another host; following it is the
+      // documented path, not a redirect attack surface (the target is fixed
+      // upstream infrastructure and we only ever read JSON).
+      redirect: 'follow',
+      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+      headers: {
+        Accept: 'application/json',
+        'User-Agent': 'gods-eye-view-air-quality/1.0 (+https://github.com/bilawalsidhu/gods-eye-view)',
+      },
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return res.json();
+  }
+
+  async function mapLimited(inputs, worker) {
+    const results = new Array(inputs.length).fill(null);
+    let cursor = 0;
+    const runners = Array.from({ length: Math.min(CATALOG_CONCURRENCY, inputs.length) }, async () => {
+      for (;;) {
+        const index = cursor++;
+        if (index >= inputs.length) return;
+        try {
+          results[index] = await worker(inputs[index]);
+        } catch {
+          results[index] = null; // one dead station must not fail the catalogue
+        }
+      }
+    });
+    await Promise.all(runners);
+    return results;
+  }
+
+  /** Walk the paginated station list, then resolve each station's coordinates. */
+  async function buildStationCatalog() {
+    const firstPage = await fetchJson(buildStationListUrl(1));
+    const pages = paginationPages(firstPage);
+    const numbers = [...extractStationNumbers(firstPage)];
+    const rest = await mapLimited(
+      Array.from({ length: Math.max(0, pages - 1) }, (_, i) => i + 2),
+      (page) => fetchJson(buildStationListUrl(page)),
+    );
+    for (const payload of rest) {
+      if (payload) numbers.push(...extractStationNumbers(payload));
+    }
+
+    const unique = [...new Set(numbers)].slice(0, MAX_STATIONS);
+    const details = await mapLimited(unique, async (id) => {
+      const url = buildStationDetailUrl(id);
+      if (!url) return null;
+      return normalizeAirStation(id, await fetchJson(url));
+    });
+    const stations = details.filter(Boolean);
+    if (!stations.length) throw new Error('station catalogue resolved no coordinates');
+    console.log(`[luchtmeetnet-proxy] catalogued ${stations.length} stations`);
+    return { at: Date.now(), stations };
+  }
+
+  function ensureStationBuild() {
+    if (buildingStations) return;
+    buildingStations = buildStationCatalog()
+      .then(async (fresh) => {
+        stationsCache = fresh;
+        lastBuildError = null;
+        await writeDisk(fresh);
+      })
+      .catch((err) => {
+        lastBuildError = err?.message || String(err);
+        console.warn(`[luchtmeetnet-proxy] catalogue build failed (${lastBuildError})`);
+      })
+      .finally(() => { buildingStations = null; });
+  }
+
+  /** Cached, single-flighted measurement window for one pollutant. */
+  async function readings(pollutantId) {
+    const hit = measurementCache.get(pollutantId);
+    if (hit && Date.now() - hit.at < MEASUREMENTS_TTL_MS) return hit.readings;
+    if (!measurementInflight.has(pollutantId)) {
+      const task = (async () => {
+        const url = buildMeasurementsUrl(pollutantId, Date.now());
+        if (!url) return [];
+        const payload = await fetchJson(url);
+        const rows = Array.isArray(payload?.data) ? payload.data : [];
+        return rows.map((row) => normalizeAirReading(row)).filter(Boolean);
+      })()
+        .then((fresh) => {
+          measurementCache.set(pollutantId, { at: Date.now(), readings: fresh });
+          return fresh;
+        })
+        .catch((err) => {
+          console.warn(`[luchtmeetnet-proxy] ${pollutantId} measurements failed:`, err?.message || err);
+          // Stale readings beat an empty map; the layer shows their age.
+          return hit ? hit.readings : null;
+        })
+        .finally(() => measurementInflight.delete(pollutantId));
+      measurementInflight.set(pollutantId, task);
+    }
+    return measurementInflight.get(pollutantId);
+  }
+
+  return {
+    name: 'luchtmeetnet-proxy',
+    configureServer(server) {
+      server.middlewares.use('/api/air-quality', async (req, res) => {
+        const sendJson = (status, obj) => {
+          if (res.headersSent) return;
+          res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+          res.end(JSON.stringify(obj));
+        };
+        try {
+          const raw = String(req.url || '');
+          const subPath = raw.split('?')[0] || '/';
+          const params = new URLSearchParams(raw.slice(raw.indexOf('?') + 1));
+          await readDiskOnce();
+
+          const stationsStale = !stationsCache
+            || (Date.now() - stationsCache.at) >= STATIONS_TTL_MS;
+          if (stationsStale) ensureStationBuild();
+
+          if (subPath === '/status') {
+            sendJson(200, {
+              building: Boolean(buildingStations),
+              error: lastBuildError,
+              stations: stationsCache?.stations?.length || 0,
+              catalogedAt: stationsCache ? stationsCache.at : null,
+              pollutants: AIR_POLLUTANT_IDS,
+            });
+            return;
+          }
+          if (subPath !== '/observations' && subPath !== '/') {
+            sendJson(404, { error: 'unknown air-quality endpoint' });
+            return;
+          }
+
+          const pollutant = normalizeAirPollutant(params.get('pollutant')) || DEFAULT_AIR_POLLUTANT;
+          const stations = stationsCache?.stations || [];
+          const measured = stations.length ? await readings(pollutant) : null;
+          const observations = joinAirObservations(stations, measured || [], pollutant);
+
+          sendJson(200, {
+            pollutant,
+            building: Boolean(buildingStations),
+            catalogedAt: stationsCache ? stationsCache.at : null,
+            error: stations.length ? (measured === null ? 'upstream unavailable' : null) : lastBuildError,
+            count: observations.length,
+            observations,
+          });
+        } catch (err) {
+          console.warn('[luchtmeetnet-proxy] error:', err?.message || err);
+          sendJson(500, { error: 'air-quality proxy error' });
+        }
+      });
+    },
+  };
+}
+
+/**
+ * Umbra SAR coverage proxy: where commercial spy-grade synthetic-aperture
+ * radar has actually been tasked, from Umbra Lab's AWS Open Data catalogue
+ * (CC BY 4.0, keyless).
+ *
+ * WHY THIS CRAWLS INSTEAD OF QUERYING
+ * -----------------------------------
+ * Umbra publishes a STATIC STAC catalogue on S3 — a tree of `catalog.json`
+ * files, not a STAC API. There is no bbox or datetime parameter to send; the
+ * only way to know what exists is to walk the tree. Measured 2026-08-25:
+ * root -> year -> month -> day -> item, 242 catalogue files and 1558 items.
+ * That is small enough to index once and then filter in memory, which is what
+ * this does.
+ *
+ * WHY THE BUILD IS NON-BLOCKING
+ * -----------------------------
+ * A full index costs ~1800 upstream requests. Blocking the first browser
+ * request on that would hang the layer for a minute or more, so the crawl runs
+ * in the background: the endpoint answers immediately with whatever index it
+ * has (possibly empty) plus `building: true`, and the layer's own poll picks up
+ * the finished index. A completed index is written to disk, so a restart is
+ * instant rather than re-crawling.
+ *
+ * The catalogue is an archive of past collections — it grows slowly and never
+ * rewrites history — so the TTL is long and a stale index is always preferred
+ * over an empty one.
+ *
+ * @returns {import('vite').Plugin}
+ */
+function umbraSarProxy() {
+  /** The catalogue is an append-only archive; a day-old index is still true. */
+  const TTL_MS = 12 * 3600_000;
+  /** Concurrent upstream fetches during a crawl. Polite against a public bucket. */
+  const CRAWL_CONCURRENCY = 12;
+  const FETCH_TIMEOUT_MS = 30_000;
+  const CACHE_DIR = path.join(process.cwd(), '.gev-cache');
+  const CACHE_PATH = path.join(CACHE_DIR, 'umbra-sar-index.json');
+
+  /** @type {?{at: number, collects: object[]}} */
+  let mem = null;
+  let diskChecked = false;
+  /** @type {?Promise<void>} In-flight background crawl. */
+  let building = null;
+  let lastBuildError = null;
+
+  async function readDiskOnce() {
+    if (diskChecked) return;
+    diskChecked = true;
+    try {
+      const parsed = JSON.parse(await fsp.readFile(CACHE_PATH, 'utf8'));
+      if (Number.isFinite(parsed?.at) && Array.isArray(parsed?.collects)) mem = parsed;
+    } catch { /* no disk cache yet */ }
+  }
+
+  async function writeDisk(entry) {
+    try {
+      await fsp.mkdir(CACHE_DIR, { recursive: true });
+      await fsp.writeFile(CACHE_PATH, JSON.stringify(entry), 'utf8');
+    } catch (err) {
+      console.warn('[umbra-sar-proxy] cache write failed:', err?.message || err);
+    }
+  }
+
+  async function fetchJson(url) {
+    const res = await fetch(url, {
+      signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+      headers: {
+        Accept: 'application/json',
+        'User-Agent': 'gods-eye-view-umbra-sar/1.0 (+https://github.com/bilawalsidhu/gods-eye-view)',
+      },
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    return res.json();
+  }
+
+  /** Run a bounded-concurrency map that never rejects; failures become null. */
+  async function mapLimited(inputs, worker) {
+    const results = new Array(inputs.length).fill(null);
+    let cursor = 0;
+    const runners = Array.from({ length: Math.min(CRAWL_CONCURRENCY, inputs.length) }, async () => {
+      for (;;) {
+        const index = cursor++;
+        if (index >= inputs.length) return;
+        try {
+          results[index] = await worker(inputs[index]);
+        } catch {
+          results[index] = null; // one bad node must not abort the crawl
+        }
+      }
+    });
+    await Promise.all(runners);
+    return results;
+  }
+
+  /**
+   * Walk the catalogue breadth-first and normalize every item found.
+   * Bounded at every axis (depth, catalogue fetches, items) so a malformed or
+   * cyclic catalogue terminates instead of running away.
+   */
+  async function crawlCatalog() {
+    let frontier = [UMBRA_STAC_ROOT];
+    const itemUrls = [];
+    let catalogFetches = 0;
+
+    for (let depth = 0; depth < UMBRA_MAX_CRAWL_DEPTH && frontier.length; depth += 1) {
+      if (catalogFetches + frontier.length > UMBRA_MAX_CATALOG_FETCHES) {
+        frontier = frontier.slice(0, Math.max(0, UMBRA_MAX_CATALOG_FETCHES - catalogFetches));
+      }
+      if (!frontier.length) break;
+      const docs = await mapLimited(frontier, async (url) => ({ url, doc: await fetchJson(url) }));
+      catalogFetches += frontier.length;
+      const next = [];
+      for (const entry of docs) {
+        if (!entry) continue;
+        const { children, items } = stacLinks(entry.url, entry.doc);
+        next.push(...children);
+        for (const item of items) {
+          if (itemUrls.length < UMBRA_MAX_ITEMS) itemUrls.push(item);
+        }
+      }
+      frontier = next;
+    }
+
+    const items = await mapLimited(itemUrls, async (url) => {
+      const doc = await fetchJson(url);
+      return normalizeUmbraItem(doc, url);
+    });
+    const collects = items.filter(Boolean);
+    if (!collects.length) throw new Error('catalogue walk produced no usable collects');
+    console.log(`[umbra-sar-proxy] indexed ${collects.length} collects from ${catalogFetches} catalogue files`);
+    return { at: Date.now(), collects };
+  }
+
+  /** Start a background rebuild unless one is already running. */
+  function ensureBuild() {
+    if (building) return;
+    building = crawlCatalog()
+      .then(async (fresh) => {
+        mem = fresh;
+        lastBuildError = null;
+        await writeDisk(fresh);
+      })
+      .catch((err) => {
+        lastBuildError = err?.message || String(err);
+        console.warn(`[umbra-sar-proxy] index build failed (${lastBuildError}) — keeping any existing index`);
+      })
+      .finally(() => { building = null; });
+  }
+
+  return {
+    name: 'umbra-sar-proxy',
+    configureServer(server) {
+      server.middlewares.use('/api/umbra-sar', async (req, res) => {
+        const sendJson = (status, obj) => {
+          if (res.headersSent) return;
+          res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+          res.end(JSON.stringify(obj));
+        };
+        try {
+          const raw = String(req.url || '');
+          const subPath = raw.split('?')[0] || '/';
+          const params = new URLSearchParams(raw.slice(raw.indexOf('?') + 1));
+          await readDiskOnce();
+
+          const stale = !mem || (Date.now() - mem.at) >= TTL_MS;
+          if (stale) ensureBuild();
+
+          if (subPath === '/status') {
+            sendJson(200, {
+              ttlMs: TTL_MS,
+              building: Boolean(building),
+              error: lastBuildError,
+              indexedAt: mem ? mem.at : null,
+              ...summarizeUmbraIndex(mem?.collects || []),
+            });
+            return;
+          }
+
+          if (subPath !== '/collects' && subPath !== '/') {
+            sendJson(404, { error: 'unknown umbra-sar endpoint' });
+            return;
+          }
+
+          // ABSENT must stay absent. `params.get` yields null for a missing
+          // parameter and `Number(null)` is 0, so a bare isFinite check turns
+          // an omitted bbox into the degenerate box at 0/0 and matches nothing.
+          const num = (name) => {
+            const raw = params.get(name);
+            if (raw === null || raw.trim() === '') return undefined;
+            const value = Number(raw);
+            return Number.isFinite(value) ? value : undefined;
+          };
+          const collects = selectUmbraCollects(mem?.collects || [], {
+            west: num('west'),
+            south: num('south'),
+            east: num('east'),
+            north: num('north'),
+            sinceMs: num('sinceMs'),
+            limit: num('limit'),
+          });
+
+          sendJson(200, {
+            // `building` lets the layer say INDEXING instead of reporting an
+            // empty archive as a settled answer.
+            building: Boolean(building),
+            indexedAt: mem ? mem.at : null,
+            stale: Boolean(mem) && stale,
+            error: mem ? null : lastBuildError,
+            total: mem?.collects?.length || 0,
+            count: collects.length,
+            collects,
+          });
+        } catch (err) {
+          console.warn('[umbra-sar-proxy] error:', err?.message || err);
+          sendJson(500, { error: 'umbra-sar proxy error' });
         }
       });
     },
@@ -7345,6 +8425,10 @@ export default defineConfig(({ mode }) => {
       celestrakProxy(),
       tomtomProxy(),
       firmsProxy(),
+      geoMediaProxy(),
+      umbraSarProxy(),
+      luchtmeetnetProxy(),
+      fishingWatchProxy(),
       rocketLaunchesProxy(),
       terrainHeightsProxy(),
       adsbdbProxy(),

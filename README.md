@@ -168,7 +168,7 @@ Twenty-eight tools, four jobs — the commands below come straight from the prod
 
 ## 🛰️ What's on the Globe
 
-Thirteen live layers. **Ten of them need nothing at all** — no key, no account, no signup. (🟢 nothing · 🟡 free key · 🔴 metered.)
+Eighteen live layers. **Thirteen of them need nothing at all** — no key, no account, no signup. (🟢 nothing · 🟡 free key · 🔴 metered.)
 
 | Layer | What you get | Source | Auth |
 |-------|--------------|--------|------|
@@ -181,9 +181,14 @@ Thirteen live layers. **Ten of them need nothing at all** — no key, no account
 | 🚗 **Traffic** | Live congestion driving per-vehicle flow at street level — dive below ~8 km and the dots color to real jams. Keyless it's an approximate simulation | TomTom + OSM | 🟢 (🟡 TomTom makes it real — get one) |
 | 📹 **CCTV Mesh** | ~800 public cameras projected *into* the 3D space — Austin · California (Caltrans) · London (TfL). Positions are published; poses are estimated priors **you calibrate by dragging a gizmo on the camera itself** | City APIs | 🟢 |
 | 📻 **Radio** | Geolocated world radio with an **analog tuner** — drag the needle across up to 750 stations and the globe flies to each broadcaster | Radio Browser / broadcasters | 🟢 |
+| 🛟 **Vessel Events** | What ships *did*, not just where they are — fishing, encounters at sea, loitering, port calls, and **AIS gaps** where a vessel went dark. Complements the live AIS layer with the behaviour behind the track | Global Fishing Watch | 🟡 free token · ⚠️ non-commercial |
+| 🌫️ **Air Quality** | ~100 live Dutch monitoring stations reporting hourly — NO₂, PM2.5, PM10, ozone — coloured against the WHO 2021 guideline, with each station's siting shown because a kerbside sensor reads high by design | Luchtmeetnet (RIVM) | 🟢 |
 | 🚲 **Bikeshare** | Live station availability | GBFS | 🟢 |
 | 🔥 **Active Fires** | Live NASA FIRMS detections, trailing 24h | NASA FIRMS | 🟡 |
 | 🚀 **Space Missions** | Rolling 30-day launches with payload, stage, and recovery detail | Launch Library 2 | 🟢 (🟡 optional token raises the allowance) |
+| 📡 **SAR Coverage** | Where commercial spy-grade radar satellites actually pointed — 1,558 published collections with footprint, timing, look angle and resolution down to **9 cm**, coloured by how fine the capture is. An archive (through Aug 2025), not a live feed | Umbra Open Data (CC BY 4.0) | 🟢 |
+| 📷 **Geo Media** | Geotagged public photos and video shot at the place you're looking at, filtered to the last 24h · 7d · 30d · 1y — thumbnails paint on the globe, click one to open the original | Flickr · Wikimedia Commons · Mapillary | 🟢 Commons (🟡 Flickr + Mapillary keys widen it a lot) |
+| 🌒 **Shadow Finder** | Reverse geolocation: measure a shadow in a photo, give the UTC time, and the globe draws every place on Earth it could have been shot. Pure solar geometry — the one layer that needs no key, no network, and no configuration | Computed | 🟢 |
 | 🎖️ **Mapped Installations** | Viewport-bounded military-site context from community mapping — incomplete by nature, and labeled that way | OpenStreetMap | 🟢 |
 
 ![A reconstructed Falcon 9 ascent climbing and curving into its projected orbit](docs/media/08-falcon9-replay.gif)
@@ -193,6 +198,15 @@ Thirteen live layers. **Ten of them need nothing at all** — no key, no account
 **Also on the globe:** neighborhood overlays · an optional cockpit WX cloud effect. **Bundled static infrastructure:** Datacenters (4,351), Dams (704), and Submarine Cables (712).
 
 ![Diving into the Bahamas and revealing labeled submarine cable routes beneath the globe](docs/media/09-undersea-cables.gif)
+
+**Why isn't Instagram just another provider?** Because no terms-compliant way to ask it exists. Instagram's location endpoint was withdrawn in 2018 and nothing replaced it — today's Graph API only returns media for accounts you own. TikTok's research API is academic-only with no geo query, X removed geo search, and Snap Map is partner-only. Rather than hide that, the layer lists those platforms as `UNAVAILABLE` with the reason, and **the app never scrapes anything**.
+
+You can still get Meta data, two ways:
+
+- 🟢 **[Meta Content Library](https://transparency.meta.com/researchtools/meta-content-library/)** — Meta's own sanctioned research access to public Instagram/Facebook/Threads content. Gated to approved academic and non-profit researchers via ICPSR/SOMAR (the enclave carries a monthly fee since Jan 2026). No ban risk. Wire it in via `GEV_GEO_MEDIA_CUSTOM_URL`.
+- 🔴 **A bridge you run yourself** — `GEV_INSTAGRAM_BRIDGE_URL` points the layer at your own process wrapping Instagram's unofficial mobile API. A reference implementation ships as [`tools/instagram-geo-bridge.py`](tools/README.md). **It violates Meta's ToS and the account can be permanently banned** — use a throwaway. Off unless you set the variable; the panel marks it `IG⚠` and the bridge throttles hard to keep that account alive.
+
+Either way the app treats what comes back as untrusted input. See [DATA_SOURCES.md](DATA_SOURCES.md).
 
 **Missing a layer you want?** Open an issue — or add it and send the PR.
 
@@ -289,6 +303,9 @@ Five keys cover the fully keyed experience. Three currently offer no-cost develo
 |---|-----|-----|--------|
 | 🟡 | **Cesium ion** | 🗺️ Bing imagery map stacks (public `assets:read` token) | [cesium.com/ion](https://cesium.com/ion) — [check the plan that fits your use](https://cesium.com/platform/cesium-ion/pricing/) |
 | 🟡 | **OpenSky** | ✈️ More flight-polling credits (🟢 anonymous works without) | [opensky-network.org](https://opensky-network.org) |
+| 🟡 | **Global Fishing Watch** | 🛟 Vessel events incl. AIS gaps. **Non-commercial use only** | [globalfishingwatch.org/our-apis/tokens](https://globalfishingwatch.org/our-apis/tokens) |
+| 🟡 | **Flickr** | 📷 Geotagged photos + video in Geo Media (🟢 Commons works without) | [flickr.com/services/apps/create](https://www.flickr.com/services/apps/create/apply/) |
+| 🟡 | **Mapillary** | 📷 Street-level imagery in Geo Media (🟢 Commons works without) | [mapillary.com/dashboard/developers](https://www.mapillary.com/dashboard/developers) |
 | 🟡 | **Launch Library 2** | 🚀 Higher space-missions request allowance (🟢 works without) | [thespacedevs.com](https://thespacedevs.com) |
 
 All of them are worth getting. None of them are required to start.

@@ -1,3 +1,24 @@
+import {
+  AIR_POLLUTANT_IDS,
+  DEFAULT_AIR_POLLUTANT,
+} from './airQualityCatalog.js';
+import {
+  DEFAULT_VESSEL_EVENT_TYPES,
+  DEFAULT_VESSEL_EVENT_WINDOW,
+  VESSEL_EVENT_WINDOW_IDS,
+  decodeVesselEventTypes,
+  encodeVesselEventTypes,
+  normalizeVesselEventTypes,
+} from './fishingWatchCatalog.js';
+import {
+  DEFAULT_GEO_MEDIA_PROVIDER_SELECTION,
+  DEFAULT_GEO_MEDIA_WINDOW,
+  GEO_MEDIA_WINDOW_IDS,
+  decodeGeoMediaProviderSelection,
+  encodeGeoMediaProviderSelection,
+  normalizeGeoMediaProviderSelection,
+} from './geoMediaProviders.js';
+
 const VALID_DISPOSITIONS = new Set([
   'enabled-only',
   'enabled+options',
@@ -223,6 +244,65 @@ const OPTION_GROUPS = Object.freeze({
     booleanOption('showProjection', 'p', true),
     booleanOption('autoHop', 'a', false),
   ]),
+  'geo-media': Object.freeze([
+    // The window is half of what a shared Geo Media view MEANS — the same
+    // place over 24 h and over a year are different pictures — so it travels
+    // in the link rather than resetting to the default on restore.
+    enumOption('window', 'w', DEFAULT_GEO_MEDIA_WINDOW, [...GEO_MEDIA_WINDOW_IDS], {
+      '24h': 'h',
+      '7d': 'w',
+      '30d': 'm',
+      '1y': 'y',
+      all: 'a',
+    }),
+    Object.freeze({
+      key: 'providers',
+      token: 'p',
+      defaultValue: DEFAULT_GEO_MEDIA_PROVIDER_SELECTION,
+      normalize: normalizeGeoMediaProviderSelection,
+      encode: encodeGeoMediaProviderSelection,
+      decode: decodeGeoMediaProviderSelection,
+    }),
+  ]),
+  'air-quality': Object.freeze([
+    // Which pollutant is on screen is most of what an air-quality view SAYS,
+    // so it travels in the link rather than resetting to the default.
+    enumOption('pollutant', 'p', DEFAULT_AIR_POLLUTANT, [...AIR_POLLUTANT_IDS], {
+      NO2: 'n',
+      PM25: 'f',
+      PM10: 'c',
+      O3: 'o',
+    }),
+  ]),
+  'vessel-events': Object.freeze([
+    enumOption('window', 'w', DEFAULT_VESSEL_EVENT_WINDOW, [...VESSEL_EVENT_WINDOW_IDS], {
+      '7d': 'w',
+      '30d': 'm',
+      '90d': 'q',
+      '1y': 'y',
+    }),
+    Object.freeze({
+      key: 'types',
+      token: 't',
+      defaultValue: DEFAULT_VESSEL_EVENT_TYPES.join(','),
+      normalize: normalizeVesselEventTypes,
+      encode: encodeVesselEventTypes,
+      decode: decodeVesselEventTypes,
+    }),
+  ]),
+  'shadow-finder': Object.freeze([
+    // The whole point of the layer is the measurement, so a shared view has to
+    // carry it. Ratio travels as an INTEGER hundredth: a float would round-trip
+    // through decimal text and drift away from what the analyst measured.
+    integerOption('ratioX100', 'x', 100),
+    booleanOption('followNow', 'n', true),
+    integerOption('atSeconds', 't', null),
+  ]),
+  'umbra-sar': Object.freeze([
+    // The archive spans 18 months, so "recent" is a real distinction worth
+    // carrying in a shared view rather than resetting on restore.
+    booleanOption('recentOnly', 'r', false),
+  ]),
   radio: Object.freeze([
     Object.freeze({
       key: 'filter',
@@ -275,11 +355,13 @@ export const SHARE_TRACKING_RESTORE_POLICIES = Object.freeze({
  * owns stable URL ordering.
  */
 export const LAYER_STATE_REGISTRY = Object.freeze([
+  Object.freeze({ id: 'air-quality', token: 'j', disposition: 'enabled+options', optionOwner: 'air-quality' }),
   Object.freeze({ id: 'ais-live-vessels', token: 'a', disposition: 'enabled-only' }),
   Object.freeze({ id: 'bikeshare', token: 'b', disposition: 'enabled-only' }),
   Object.freeze({ id: 'cctv', token: 'c', disposition: 'enabled+options', optionOwner: 'cctv' }),
   Object.freeze({ id: 'earthquakes', token: 'e', disposition: 'enabled-only' }),
   Object.freeze({ id: 'flights', token: 'f', disposition: 'enabled+options', optionOwner: 'flights' }),
+  Object.freeze({ id: 'geo-media', token: 'p', disposition: 'enabled+options', optionOwner: 'geo-media' }),
   Object.freeze({ id: 'local-dams', token: 'q', disposition: 'enabled-only' }),
   Object.freeze({ id: 'local-datacenters', token: 'd', disposition: 'enabled-only' }),
   Object.freeze({ id: 'local-firms', token: 'w', disposition: 'enabled-only' }),
@@ -289,8 +371,11 @@ export const LAYER_STATE_REGISTRY = Object.freeze([
   Object.freeze({ id: 'radio', token: 'r', disposition: 'enabled+options', optionOwner: 'radio' }),
   Object.freeze({ id: 'rocket-launches', token: 'x', disposition: 'enabled-only' }),
   Object.freeze({ id: 'satellites', token: 's', disposition: 'enabled+options', optionOwner: 'satellites' }),
+  Object.freeze({ id: 'shadow-finder', token: 'h', disposition: 'enabled+options', optionOwner: 'shadow-finder' }),
   Object.freeze({ id: 'telegeography-submarine-cables', token: 'u', disposition: 'enabled-only' }),
   Object.freeze({ id: 'traffic', token: 't', disposition: 'enabled-only' }),
+  Object.freeze({ id: 'umbra-sar', token: 'k', disposition: 'enabled+options', optionOwner: 'umbra-sar' }),
+  Object.freeze({ id: 'vessel-events', token: 'v', disposition: 'enabled+options', optionOwner: 'vessel-events' }),
 ]);
 
 export const REGISTERED_LAYER_IDS = Object.freeze(LAYER_STATE_REGISTRY.map((entry) => entry.id));
