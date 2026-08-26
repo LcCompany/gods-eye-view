@@ -3,6 +3,14 @@ import {
   DEFAULT_AIR_POLLUTANT,
 } from './airQualityCatalog.js';
 import {
+  DEFAULT_VESSEL_EVENT_TYPES,
+  DEFAULT_VESSEL_EVENT_WINDOW,
+  VESSEL_EVENT_WINDOW_IDS,
+  decodeVesselEventTypes,
+  encodeVesselEventTypes,
+  normalizeVesselEventTypes,
+} from './fishingWatchCatalog.js';
+import {
   DEFAULT_GEO_MEDIA_PROVIDER_SELECTION,
   DEFAULT_GEO_MEDIA_WINDOW,
   GEO_MEDIA_WINDOW_IDS,
@@ -266,6 +274,22 @@ const OPTION_GROUPS = Object.freeze({
       O3: 'o',
     }),
   ]),
+  'vessel-events': Object.freeze([
+    enumOption('window', 'w', DEFAULT_VESSEL_EVENT_WINDOW, [...VESSEL_EVENT_WINDOW_IDS], {
+      '7d': 'w',
+      '30d': 'm',
+      '90d': 'q',
+      '1y': 'y',
+    }),
+    Object.freeze({
+      key: 'types',
+      token: 't',
+      defaultValue: DEFAULT_VESSEL_EVENT_TYPES.join(','),
+      normalize: normalizeVesselEventTypes,
+      encode: encodeVesselEventTypes,
+      decode: decodeVesselEventTypes,
+    }),
+  ]),
   'shadow-finder': Object.freeze([
     // The whole point of the layer is the measurement, so a shared view has to
     // carry it. Ratio travels as an INTEGER hundredth: a float would round-trip
@@ -351,6 +375,7 @@ export const LAYER_STATE_REGISTRY = Object.freeze([
   Object.freeze({ id: 'telegeography-submarine-cables', token: 'u', disposition: 'enabled-only' }),
   Object.freeze({ id: 'traffic', token: 't', disposition: 'enabled-only' }),
   Object.freeze({ id: 'umbra-sar', token: 'k', disposition: 'enabled+options', optionOwner: 'umbra-sar' }),
+  Object.freeze({ id: 'vessel-events', token: 'v', disposition: 'enabled+options', optionOwner: 'vessel-events' }),
 ]);
 
 export const REGISTERED_LAYER_IDS = Object.freeze(LAYER_STATE_REGISTRY.map((entry) => entry.id));

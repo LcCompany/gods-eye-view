@@ -168,7 +168,7 @@ Twenty-eight tools, four jobs — the commands below come straight from the prod
 
 ## 🛰️ What's on the Globe
 
-Seventeen live layers. **Thirteen of them need nothing at all** — no key, no account, no signup. (🟢 nothing · 🟡 free key · 🔴 metered.)
+Eighteen live layers. **Thirteen of them need nothing at all** — no key, no account, no signup. (🟢 nothing · 🟡 free key · 🔴 metered.)
 
 | Layer | What you get | Source | Auth |
 |-------|--------------|--------|------|
@@ -181,6 +181,7 @@ Seventeen live layers. **Thirteen of them need nothing at all** — no key, no a
 | 🚗 **Traffic** | Live congestion driving per-vehicle flow at street level — dive below ~8 km and the dots color to real jams. Keyless it's an approximate simulation | TomTom + OSM | 🟢 (🟡 TomTom makes it real — get one) |
 | 📹 **CCTV Mesh** | ~800 public cameras projected *into* the 3D space — Austin · California (Caltrans) · London (TfL). Positions are published; poses are estimated priors **you calibrate by dragging a gizmo on the camera itself** | City APIs | 🟢 |
 | 📻 **Radio** | Geolocated world radio with an **analog tuner** — drag the needle across up to 750 stations and the globe flies to each broadcaster | Radio Browser / broadcasters | 🟢 |
+| 🛟 **Vessel Events** | What ships *did*, not just where they are — fishing, encounters at sea, loitering, port calls, and **AIS gaps** where a vessel went dark. Complements the live AIS layer with the behaviour behind the track | Global Fishing Watch | 🟡 free token · ⚠️ non-commercial |
 | 🌫️ **Air Quality** | ~100 live Dutch monitoring stations reporting hourly — NO₂, PM2.5, PM10, ozone — coloured against the WHO 2021 guideline, with each station's siting shown because a kerbside sensor reads high by design | Luchtmeetnet (RIVM) | 🟢 |
 | 🚲 **Bikeshare** | Live station availability | GBFS | 🟢 |
 | 🔥 **Active Fires** | Live NASA FIRMS detections, trailing 24h | NASA FIRMS | 🟡 |
@@ -302,6 +303,7 @@ Five keys cover the fully keyed experience. Three currently offer no-cost develo
 |---|-----|-----|--------|
 | 🟡 | **Cesium ion** | 🗺️ Bing imagery map stacks (public `assets:read` token) | [cesium.com/ion](https://cesium.com/ion) — [check the plan that fits your use](https://cesium.com/platform/cesium-ion/pricing/) |
 | 🟡 | **OpenSky** | ✈️ More flight-polling credits (🟢 anonymous works without) | [opensky-network.org](https://opensky-network.org) |
+| 🟡 | **Global Fishing Watch** | 🛟 Vessel events incl. AIS gaps. **Non-commercial use only** | [globalfishingwatch.org/our-apis/tokens](https://globalfishingwatch.org/our-apis/tokens) |
 | 🟡 | **Flickr** | 📷 Geotagged photos + video in Geo Media (🟢 Commons works without) | [flickr.com/services/apps/create](https://www.flickr.com/services/apps/create/apply/) |
 | 🟡 | **Mapillary** | 📷 Street-level imagery in Geo Media (🟢 Commons works without) | [mapillary.com/dashboard/developers](https://www.mapillary.com/dashboard/developers) |
 | 🟡 | **Launch Library 2** | 🚀 Higher space-missions request allowance (🟢 works without) | [thespacedevs.com](https://thespacedevs.com) |

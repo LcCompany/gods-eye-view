@@ -206,6 +206,13 @@ const LAYER_ALIASES = new Map([
   ['pollution', 'air-quality'],
   ['smog', 'air-quality'],
   ['luchtmeetnet', 'air-quality'],
+  ['vessel events', 'vessel-events'],
+  ['fishing', 'vessel-events'],
+  ['fishing watch', 'vessel-events'],
+  ['dark vessels', 'vessel-events'],
+  ['dark ships', 'vessel-events'],
+  ['ais gaps', 'vessel-events'],
+  ['transshipment', 'vessel-events'],
 ]);
 
 const CITY_ALIASES = new Map([

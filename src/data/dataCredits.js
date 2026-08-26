@@ -67,6 +67,13 @@ export const DATA_CREDITS = [
     html: 'Earthquakes: Data courtesy of the U.S. Geological Survey',
   },
   {
+    key: 'global-fishing-watch',
+    html:
+      'Vessel events (fishing, encounters, loitering, port visits, AIS gaps): ' +
+      '<a href="https://globalfishingwatch.org" target="_blank" rel="noopener">Global Fishing Watch</a> ' +
+      '(CC BY-NC 4.0 — <strong>non-commercial use only</strong>)',
+  },
+  {
     key: 'luchtmeetnet',
     html:
       'Air quality (Netherlands): ' +

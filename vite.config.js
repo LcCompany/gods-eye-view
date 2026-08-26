@@ -23,6 +23,7 @@
  *  17. Umbra SAR — open synthetic-aperture-radar collection footprints, indexed
  *      from a static STAC catalogue on AWS Open Data (CC BY 4.0, keyless)
  *  18. Luchtmeetnet — live Dutch national air-quality measurements (RIVM, keyless)
+ *  19. Global Fishing Watch — AIS-derived vessel events incl. AIS gaps (BYOK, CC BY-NC)
  *
  * Also exposes Cesium and Google 3D Tiles API keys to the
  * client via `import.meta.env.*` defines.
@@ -87,6 +88,20 @@ import {
   normalizeAirPollutant,
   paginationPages,
 } from './src/data/airQualityCatalog.js';
+import {
+  DEFAULT_VESSEL_EVENT_TYPES,
+  DEFAULT_VESSEL_EVENT_WINDOW,
+  GFW_EVENTS_URL,
+  VESSEL_EVENT_TYPE_IDS,
+  VESSEL_EVENT_WINDOW_IDS,
+  buildEventsBody,
+  buildEventsQuery,
+  dedupeVesselEvents,
+  extractEventRows,
+  normalizeVesselEvent,
+  normalizeVesselEventTypes,
+  sortVesselEvents,
+} from './src/data/fishingWatchCatalog.js';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { defineConfig, loadEnv } from 'vite';
@@ -2615,6 +2630,183 @@ function geoMediaProxy() {
         } catch (err) {
           console.warn('[geo-media-proxy] error:', err?.message || err);
           sendJson(500, { error: 'geo-media proxy error' });
+        }
+      });
+    },
+  };
+}
+
+/**
+ * Global Fishing Watch vessel-events proxy: AIS-derived records of what ships
+ * DID — fished, met at sea, loitered, called at port, or went dark.
+ *
+ * THREE THINGS THIS PROXY EXISTS FOR
+ * ----------------------------------
+ *  1. The token. GFW requires a bearer token that must be requested from them;
+ *     it stays in this process and never reaches the browser.
+ *  2. POST. GFW's GET form filters only by pre-registered region ids (EEZs,
+ *     MPAs). An arbitrary camera-shaped polygon is only accepted in the POST
+ *     body's `geometry`, so a globe layer has no GET option.
+ *  3. Honesty about failure. Without a token the layer must say KEY REQUIRED
+ *     rather than render an empty ocean, because "no events here" and "we never
+ *     asked" look identical on a map.
+ *
+ * NON-COMMERCIAL DATA. GFW's APIs are CC BY-NC 4.0 and their terms exclude
+ * commercial use, works for hire, and internal use supporting a commercial
+ * product. The repository's MIT code license does not extend to this data —
+ * see DATA_SOURCES.md, which flags the same trap for the TeleGeography cables.
+ *
+ * UNVERIFIED AGAINST LIVE DATA. This request shape follows the published v3
+ * contract but could not be exercised during development: `GET /v3/events`
+ * without a token returns `401 {"error":"invalid token"}` (confirmed
+ * 2026-08-26). Upstream errors are therefore surfaced with their real status
+ * instead of being flattened into an empty result, so a contract mismatch shows
+ * up as a visible error the first time someone runs it with a real token.
+ *
+ * @returns {import('vite').Plugin}
+ */
+function fishingWatchProxy() {
+  /** Events are historical analysis products; they do not move minute to minute. */
+  const TTL_MS = 15 * 60_000;
+  const CACHE_MAX = 60;
+  const UPSTREAM_TIMEOUT_MS = 25_000;
+
+  /** @type {Map<string, {at: number, payload: object}>} */
+  const cache = new Map();
+  /** @type {Map<string, Promise<object>>} */
+  const inflight = new Map();
+
+  const token = () => String(process.env.GFW_API_TOKEN || '').trim();
+
+  async function runQuery(types, windowId, box) {
+    const body = buildEventsBody({ types, box });
+    const params = buildEventsQuery({ windowId, nowMs: Date.now() });
+    if (!body || !params) return { error: 'invalid query', events: [] };
+
+    const res = await fetch(`${GFW_EVENTS_URL}?${params}`, {
+      method: 'POST',
+      signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS),
+      headers: {
+        Authorization: `Bearer ${token()}`,
+        'Content-Type': 'application/json',
+        Accept: 'application/json',
+        'User-Agent': 'gods-eye-view-fishing-watch/1.0 (+https://github.com/bilawalsidhu/gods-eye-view)',
+      },
+      body: JSON.stringify(body),
+    });
+    if (!res.ok) {
+      // Never echo the upstream body: it can quote the Authorization header.
+      // The status alone distinguishes the cases that matter (401 bad token,
+      // 403 scope, 422 contract mismatch, 429 quota).
+      return { error: `upstream HTTP ${res.status}`, events: [] };
+    }
+    const payload = await res.json();
+    const events = sortVesselEvents(dedupeVesselEvents(
+      extractEventRows(payload).map((row) => normalizeVesselEvent(row)).filter(Boolean),
+    ));
+    return {
+      error: null,
+      events,
+      // `total` is GFW's count BEFORE our dedupe, so it is reported separately
+      // rather than being passed off as the number of markers drawn.
+      upstreamTotal: Number.isFinite(payload?.total) ? payload.total : null,
+    };
+  }
+
+  return {
+    name: 'fishing-watch-proxy',
+    configureServer(server) {
+      server.middlewares.use('/api/vessel-events', async (req, res) => {
+        const sendJson = (status, obj) => {
+          if (res.headersSent) return;
+          res.writeHead(status, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+          res.end(JSON.stringify(obj));
+        };
+        try {
+          const raw = String(req.url || '');
+          const subPath = raw.split('?')[0] || '/';
+          const params = new URLSearchParams(raw.slice(raw.indexOf('?') + 1));
+
+          if (subPath === '/status') {
+            sendJson(200, {
+              hasKey: Boolean(token()),
+              ttlMs: TTL_MS,
+              types: VESSEL_EVENT_TYPE_IDS,
+              windows: VESSEL_EVENT_WINDOW_IDS,
+              license: 'CC-BY-NC-4.0',
+            });
+            return;
+          }
+          if (subPath !== '/events' && subPath !== '/') {
+            sendJson(404, { error: 'unknown vessel-events endpoint' });
+            return;
+          }
+          const selected = normalizeVesselEventTypes(params.get('types'))
+            || DEFAULT_VESSEL_EVENT_TYPES.join(',');
+          const windowId = VESSEL_EVENT_WINDOW_IDS.includes(params.get('window'))
+            ? params.get('window')
+            : DEFAULT_VESSEL_EVENT_WINDOW;
+          const num = (name) => {
+            const value = params.get(name);
+            if (value === null || value.trim() === '') return undefined;
+            const parsed = Number(value);
+            return Number.isFinite(parsed) ? parsed : undefined;
+          };
+          const box = {
+            west: num('west'), south: num('south'), east: num('east'), north: num('north'),
+          };
+          // Validate the REQUEST before checking the key. A malformed bbox is
+          // malformed whether or not a token exists, and answering it with
+          // "no key" would send a developer chasing the wrong problem.
+          if (Object.values(box).some((v) => v === undefined)) {
+            sendJson(400, { error: 'invalid bounding box' });
+            return;
+          }
+          if (!token()) {
+            // A distinct signal, not an empty success: an unkeyed ocean and a
+            // quiet ocean must not look the same.
+            sendJson(200, { hasKey: false, error: null, count: 0, events: [] });
+            return;
+          }
+
+          const key = [
+            selected, windowId,
+            ...['west', 'south', 'east', 'north'].map((k) => box[k].toFixed(2)),
+          ].join('|');
+          const hit = cache.get(key);
+          if (hit && Date.now() - hit.at < TTL_MS) {
+            sendJson(200, { ...hit.payload, cached: true });
+            return;
+          }
+          if (!inflight.has(key)) {
+            inflight.set(key, runQuery(selected.split(','), windowId, box)
+              .then((result) => {
+                const payload = {
+                  hasKey: true,
+                  window: windowId,
+                  types: selected,
+                  error: result.error,
+                  upstreamTotal: result.upstreamTotal ?? null,
+                  count: result.events.length,
+                  events: result.events,
+                };
+                // Only cache a clean answer; an error must be retried rather
+                // than pinned for fifteen minutes.
+                if (!result.error) cache.set(key, { at: Date.now(), payload });
+                while (cache.size > CACHE_MAX) cache.delete(cache.keys().next().value);
+                return payload;
+              })
+              .catch((err) => {
+                const reason = err?.name === 'TimeoutError' ? 'upstream timeout' : 'upstream unreachable';
+                console.warn('[fishing-watch-proxy] query failed:', err?.message || err);
+                return { hasKey: true, error: reason, count: 0, events: [] };
+              })
+              .finally(() => inflight.delete(key)));
+          }
+          sendJson(200, { ...(await inflight.get(key)), cached: false });
+        } catch (err) {
+          console.warn('[fishing-watch-proxy] error:', err?.message || err);
+          sendJson(500, { error: 'vessel-events proxy error' });
         }
       });
     },
@@ -8236,6 +8428,7 @@ export default defineConfig(({ mode }) => {
       geoMediaProxy(),
       umbraSarProxy(),
       luchtmeetnetProxy(),
+      fishingWatchProxy(),
       rocketLaunchesProxy(),
       terrainHeightsProxy(),
       adsbdbProxy(),
